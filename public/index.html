@@ -79,6 +79,14 @@
       .social-links svg{width:22px;height:22px}
       .method-card{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
       .formula{background:#0d1117;border:1px solid var(--line);padding:14px;border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;color:var(--cyan);margin:12px 0;overflow-x:auto}
+      .gapCard{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:6px}
+      .gapCard a{text-decoration:none;display:block;border-radius:6px}
+      .gapCard a:hover,.gapCard a:focus-visible{background:#203044;color:var(--cyan)}
+      .gapCard .open:after{content:"";position:absolute;inset:0}
+      .gapCard .week,.gapCard a:first-child{position:relative;z-index:1}
+      .gapCard .week{display:grid;grid-template-columns:1fr auto;gap:4px;padding:4px;font-size:13px;font-variant-numeric:tabular-nums}
+      .gapCard .week i{grid-column:1/-1;background:var(--orange);height:7px;border-radius:4px;width:0}
+      .gapCard .open{color:var(--cyan);font-size:13px;padding:4px}
     </style>
   </head>
   <body>
@@ -189,7 +197,14 @@
           <div class="chart"><div class="ct">Negative price hours</div><div class="canvasWrap"><canvas id="c1"></canvas></div></div>
           <div class="chart"><div class="ct">Avg market price (€/MWh)</div><div class="canvasWrap"><canvas id="c2"></canvas></div></div>
           <div class="chart"><div class="ct">Capture price (€/MWh)</div><div class="canvasWrap"><canvas id="c3"></canvas></div></div>
-          <div class="chart"><div class="ct">Capture floor €0 (€/MWh)</div><div class="canvasWrap"><canvas id="c4"></canvas></div></div>
+          <div class="chart gapCard">
+            <a href="/residual?metric=residual"><b>Residual load gap · GWh</b><div class="ct">DE-LU · 2025 pilot weeks · fixed comparison<br>Positive load after wind and solar</div></a>
+            <a class="week" href="/residual?metric=residual&amp;week=2025-01-13"><span>13–19 Jan</span><b id="gapValue0">…</b><i id="gapBar0"></i></a>
+            <a class="week" href="/residual?metric=residual&amp;week=2025-04-14"><span>14–20 Apr</span><b id="gapValue1">…</b><i id="gapBar1"></i></a>
+            <a class="week" href="/residual?metric=residual&amp;week=2025-07-14"><span>14–20 Jul</span><b id="gapValue2">…</b><i id="gapBar2"></i></a>
+            <a class="week" href="/residual?metric=residual&amp;week=2025-10-20"><span>20–26 Oct</span><b id="gapValue3">…</b><i id="gapBar3"></i></a>
+            <a class="open" href="/residual?metric=residual">Select a week to explore load &amp; storage ↗</a>
+          </div>
           <div class="chart"><div class="ct">Capture rate (%)</div><div class="canvasWrap"><canvas id="c5"></canvas></div></div>
           <div class="chart"><div class="ct">Solar @ neg price (%)</div><div class="canvasWrap"><canvas id="c6"></canvas></div></div>
         </div>
@@ -521,6 +536,7 @@
         const metrics = ["neg_hours", "avg_market_price", "capture_price",
                          "capture_price_floor0", "capture_rate", "solar_at_neg_price_pct"];
         metrics.forEach((key, i) => {
+          if(i===3) return;
           const ranked = [...rows].sort((a,b) => (b[key] ?? 0) - (a[key] ?? 0));
           upsertChart(i, ranked.map(row => zoneName(row.country)), ranked.map(row => row[key]));
         });
@@ -563,7 +579,6 @@
             series[0]=MONTHS.map((_,i)=> byMonth[i+1]?.neg_hours ?? null);
             series[1]=MONTHS.map((_,i)=> byMonth[i+1]?.avg_market_price ?? null);
             series[2]=MONTHS.map((_,i)=> byMonth[i+1]?.capture_price ?? null);
-            series[3]=MONTHS.map((_,i)=> byMonth[i+1]?.capture_price_floor0 ?? null);
             series[4]=MONTHS.map((_,i)=> byMonth[i+1]?.capture_rate ?? null);
             series[5]=MONTHS.map((_,i)=> byMonth[i+1]?.solar_at_neg_price_pct ?? null);
           } else if(zone==="all" && month!=="all"){
@@ -596,20 +611,40 @@
             series[0]=labels.map((_,i)=> byDay[i+1]?.neg_hours ?? null);
             series[1]=labels.map((_,i)=> byDay[i+1]?.avg_market_price ?? null);
             series[2]=labels.map((_,i)=> byDay[i+1]?.capture_price ?? null);
-            series[3]=labels.map((_,i)=> byDay[i+1]?.capture_price_floor0 ?? null);
             series[4]=labels.map((_,i)=> byDay[i+1]?.capture_rate ?? null);
             series[5]=labels.map((_,i)=> byDay[i+1]?.solar_at_neg_price_pct ?? null);
           }
 
           setStats(stats);
-          for(let i=0;i<6;i++) upsertChart(i, labels, series[i]);
+          for(let i=0;i<6;i++) if(i!==3) upsertChart(i, labels, series[i]);
         } catch(e){
           if(requestId !== updateId) return;
           showError("<strong>Data error:</strong> " + String(e.message || e));
         }
       }
 
+      // The pilot covers four specific weeks only. Never present these as a full year.
+      async function loadGapOverview(){
+        const weeks = ["2025-01-13","2025-04-14","2025-07-14","2025-10-20"];
+        const totals = await Promise.all(weeks.map(async week=>{
+          try {
+            const {series:s} = await fetchJson("/api/residual?week="+week);
+            const columns = [s.load,s.B16,s.B18,s.B19];
+            const count = week==="2025-10-20" ? 676 : 672;
+            if(columns.some(a=>a.length!==count || !a.every(Number.isFinite))) return null;
+            return s.load.reduce((sum,mw,i)=>sum+Math.max(0,mw-s.B16[i]-s.B18[i]-s.B19[i]),0)/4000;
+          } catch { return null; }
+        }));
+        const max = Math.max(1,...totals);
+        weeks.forEach((week,i)=>{
+          const value=totals[i];
+          $("gapValue"+i).textContent=value===null?"Unavailable":value.toLocaleString("en-GB",{maximumFractionDigits:1});
+          $("gapBar"+i).style.width=(100*value/max)+"%";
+        });
+      }
+
       async function init(){
+        void loadGapOverview();
         window.addEventListener("hashchange", routeFromHash);
         routeFromHash();
         try{
