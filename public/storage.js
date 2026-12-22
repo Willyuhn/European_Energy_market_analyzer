@@ -55,36 +55,85 @@ function dispatch(rows,cfg,history=[],reserve=false){
 }
 if(typeof module!=="undefined") module.exports={fleet,simulate,decode,sample,dispatch};
 
-// Minimum constant backup ceiling for a cyclic quarter-hour residual load profile.
-// Charging may use spare backup capacity. This is separate from fossil displacement.
-function backupPeak(load,power,capacity,efficiency){
-  let high=Math.max(0,...load), low=Math.max(0,high-power);
-  if(!capacity||!power||!high)return high;
-  function feasible(limit){
-    let soc=capacity;
-    const pass=()=>{
-      for(const demand of load){
-        const margin=limit-demand;
-        if(margin < -power)return false;
-        soc=Math.min(capacity,soc+0.25*(margin>=0?Math.min(power,margin)*efficiency:margin));
-        if(soc < -1e-8)return false;
+// Quarter-hourly GW and discharge-side GWh. Minimise the nonnegative peak,
+// then throughput (only discharge above the cap), then the charging ceiling.
+// Of equally good schedules choose the latest feasible charges.
+function peakDispatch(load,power,capacity,efficiency){
+  if(!load.length || !load.every(Number.isFinite) ||
+     ![power,capacity,efficiency].every(Number.isFinite) ||
+     power<0 || capacity<0 || efficiency<=0 || efficiency>1)throw RangeError('Invalid peak scenario');
+  const n=load.length;
+  const before=Math.max(0,...load);
+  const soc=new Float64Array(n+1);
+  const net=Float64Array.from(load);
+  if(!power||!capacity||!before)return {before,peak:before,net,soc,reduction:0,factor:power?0:null};
+
+  // Walk backwards to determine the minimum stored energy required at each
+  // boundary. One pass from zero finds the least possible initial inventory.
+  // A second pass checks wrap-around and rejects a net annual energy deficit.
+  function feasible(cap,chargeCap,save=false){
+    let need=0;
+    for(let pass=0;pass<2;pass++){
+      const end=need;
+      if(save)soc[n]=end;
+      for(let i=n-1;i>=0;i--){
+        const v=load[i];
+        if(v>cap){
+          if(v-cap>power)return false;
+          need+=(v-cap)*.25;
+          if(need>capacity)return false;
+        }else if(v<chargeCap){
+          need=Math.max(0,need-Math.min(power,chargeCap-v)*.25*efficiency);
+        }
+        if(save)soc[i]=need;
       }
-      return true;
-    };
-    // A first traversal from full finds the highest attainable terminal charge.
-    // The second must sustain that charge over the repeated week, without a gift of energy.
-    if(!pass())return false;
-    const start=soc;
-    return pass() && soc>=start-1e-8;
+      if(pass===1)return need<=end;
+    }
   }
-  for(let i=0;i<36;i++){
-    const mid=(low+high)/2;
-    if(feasible(mid))high=mid;
-    else low=mid;
+  function minimum(lo,hi,ok){
+    if(ok(lo))return lo;
+    for(let i=0;i<38;i++){
+      const mid=(lo+hi)/2;
+      if(ok(mid))hi=mid;
+      else lo=mid;
+    }
+    return hi;
   }
-  return high;
+  const cap=minimum(Math.max(0,before-power),before,x=>feasible(x,x));
+  const chargeCap=minimum(Math.min(...load),cap,x=>feasible(cap,x));
+  feasible(cap,chargeCap,true);
+  for(let i=0;i<n;i++){
+    const change=4*(soc[i+1]-soc[i]);
+    net[i]+=change>0?change/efficiency:change;
+  }
+  const peak=Math.max(0,...net);
+  const reduction=Math.max(0,before-peak);
+  return {before,peak,net,soc,reduction,factor:100*reduction/power};
 }
-if(typeof module!=="undefined") module.exports.backupPeak=backupPeak;
+function backupPeak(load,power,capacity,efficiency){
+  return peakDispatch(load,power,capacity,efficiency).peak;
+}
+
+// Duration above the lower edge and equivalent full-load hours of each band.
+// Net load is signed. Export intervals contribute no positive capacity use.
+function capacityBands(series,width=10){
+  if(!Number.isFinite(width)||width<=0)throw RangeError("Invalid band width");
+  const upper=Math.max(width,...series.map(a=>Math.max(...a)));
+  const bands=[];
+  for(let low=0;low<upper-1e-8;low+=width){
+    const values=series.map(a=>{
+      let hours=0,energy=0;
+      for(const v of a){
+        if(v>low+1e-8)hours+=.25;
+        energy+=Math.min(width,Math.max(0,v-low))*.25;
+      }
+      return {hours,fullHours:energy/width};
+    });
+    bands.push({low,high:low+width,values});
+  }
+  return bands;
+}
+if(typeof module!=="undefined")Object.assign(module.exports,{backupPeak,peakDispatch,capacityBands});
 
 // Use the same chronological dispatch for all 35,040 slots. Never repeat a pilot week.
 function yearRows(input){
