@@ -54,3 +54,34 @@ function dispatch(rows,cfg,history=[],reserve=false){
   return simulate(rows,cfg,carry);
 }
 if(typeof module!=="undefined") module.exports={fleet,simulate,decode,sample,dispatch};
+
+// Minimum constant backup ceiling for a cyclic quarter-hour residual load profile.
+// Charging may use spare backup capacity. This is separate from fossil displacement.
+function backupPeak(load,power,capacity,efficiency){
+  let high=Math.max(0,...load), low=Math.max(0,high-power);
+  if(!capacity||!power||!high)return high;
+  function feasible(limit){
+    let soc=capacity;
+    const pass=()=>{
+      for(const demand of load){
+        const margin=limit-demand;
+        if(margin < -power)return false;
+        soc=Math.min(capacity,soc+0.25*(margin>=0?Math.min(power,margin)*efficiency:margin));
+        if(soc < -1e-8)return false;
+      }
+      return true;
+    };
+    // A first traversal from full finds the highest attainable terminal charge.
+    // The second must sustain that charge over the repeated week, without a gift of energy.
+    if(!pass())return false;
+    const start=soc;
+    return pass() && soc>=start-1e-8;
+  }
+  for(let i=0;i<36;i++){
+    const mid=(low+high)/2;
+    if(feasible(mid))high=mid;
+    else low=mid;
+  }
+  return high;
+}
+if(typeof module!=="undefined") module.exports.backupPeak=backupPeak;
