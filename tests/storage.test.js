@@ -53,7 +53,7 @@ test('dashboard renders, updates controls and switches from a week to a single d
   function insert(text){
     for(const [,tag,id,attrs] of text.matchAll(/<(\w+)[^>]* id="([^"]+)"([^>]*)>/g)){
       assert.ok(!nodes[id], 'duplicate id '+id);
-      nodes[id]={id,tag,insertAdjacentHTML:(_,html)=>insert(html),add(){},
+      nodes[id]={id,tag,style:{},insertAdjacentHTML:(_,html)=>insert(html),add(){},
         value:attrs.match(/value="([^"]+)"/)?.[1],selectedOptions:[{textContent:"Fossil generation"}]};
     }
   }
@@ -64,7 +64,7 @@ test('dashboard renders, updates controls and switches from a week to a single d
   const pending=[];
   nodes.base.value='2025';
   nodes.week.options=[{value:'2025-01-13'},{value:'2025-04-14'}];
-  const context={...engine,
+  const context={...engine,setTimeout:fn=>{fn();return 1},clearTimeout(){},
     URLSearchParams,location:{search:'?metric=residual&week=2025-04-14'},
     requestAnimationFrame:fn=>pending.push(fn),
     document:{getElementById:id=>nodes[id]},Option:class {},
@@ -72,13 +72,21 @@ test('dashboard renders, updates controls and switches from a week to a single d
       constructor(node,config){assert.equal(node.tag,'canvas'); plots[node.id]=this;this.data=config.data}
       update(){}
     },
-    fetch:async url=>({ok:true,json:async()=>url==='/api/capacity'?{
+    fetch:async url=>({ok:true,json:async()=>url==='/api/operating-year'?{year:2025,rows:Array(35040).fill([50000,20000,0,500,10000])}:url==='/api/capacity'?{
       2025:{B16:100000,B18:10000,B19:70000},2026:{B16:110000,B18:11000,B19:75000,B25:14000}
     }:({start:Date.UTC(2025,0,12,23)/1000,
       series:{load:Array(672).fill(50000),B16:Array(672).fill(20000),B04:Array(672).fill(10000)}})})
   };
   await require('node:vm').runInNewContext(js,context);
   assert.match(nodes.status.textContent,/168 hours/);
+  assert.equal(nodes.hoursOn.textContent,'8,760 h');
+  assert.equal(nodes.thresholdHours.textContent,'0 h');
+  nodes.threshold.value='9';nodes.threshold.oninput();
+  assert.equal(nodes.thresholdHours.textContent,'8,760 h');
+  nodes.largeCase.onclick();
+  assert.equal(nodes.duration.textContent,'10 h at rated power');
+  assert.match(nodes.firm.textContent,/232 GW/);
+  nodes.reset.onclick();nodes.base.value='2025';nodes.base.onchange();
   assert.equal(nodes.week.value,'2025-04-14');
   assert.equal(nodes.metric.value,'residual');
   assert.match(nodes.limit.textContent,/empty/);
@@ -150,4 +158,29 @@ test('peak shaving needs recharge and respects power, capacity and losses',()=>{
   close(peak([10,0],2,10,1),8);
   close(peak([10,0],10,.25,1),9);
   close(peak([10,0],10,0,1),10);
+});
+
+test('annual hours measure duration, peak and energy separately',()=>{
+  const {hours,peak,energy,equivalent,top,covered}=engine.yearStats([0,5,10,5].map(v=>period(v,v)),defaults);
+  assert.equal(covered,1);
+  assert.equal(hours(),.75);
+  assert.equal(hours(5),.25);
+  assert.equal(top,.25);
+  assert.equal(peak,10);
+  assert.equal(energy,5);
+  assert.equal(equivalent,.5);
+});
+test('annual series excludes gaps and keeps charge between months',()=>{
+  const rows=engine.yearRows([[0,10000,0,0,0],[null,0,0,0,null],[5000,0,0,0,5000],[5000,0,0,null,5000]]);
+  const r=engine.yearStats(rows,{...defaults,eff:100});
+  assert.equal(r.unknown,1);
+  assert.equal(r.partial,1);
+  assert.equal(r.hours(),0);
+  assert.equal(r.equivalent,0);
+  assert.equal(r.covered,.75);
+});
+test('no free battery refill for the 400 GW / 4 TWh example',()=>{
+  const r=engine.yearStats(Array(35040).fill(period(10,10)),{...defaults,power:400,capacity:4000});
+  assert.equal(r.hours(),8760);
+  assert.equal(r.energy,87600);
 });
