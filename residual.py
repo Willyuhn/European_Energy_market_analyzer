@@ -1,5 +1,6 @@
 """DE-LU pilot. Standard library only, independent of production ETL and MySQL."""
 import datetime as dt
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -54,7 +55,7 @@ def download(kind, start, end, key):
     params = {"documentType": kind, "processType": "A16", domain: ZONE,
               "periodStart": stamp(start), "periodEnd": stamp(end), "securityToken": key}
     url = "https://web-api.tp.entsoe.eu/api?" + urllib.parse.urlencode(params)
-    with urllib.request.build_opener(NoRedirect()).open(url, timeout=15) as response:
+    with urllib.request.build_opener(NoRedirect()).open(url, timeout=34) as response:
         return response.read(12_000_000)
 
 
@@ -117,7 +118,12 @@ def get(week):
         if row:
             return row[0]
         key = token()
-        data = [parse(download(k,start,end,key), k,start,end) for k in ("A75","A65")]
+        def retrieve(kind):
+            xml = download(kind,start,end,key)
+            result = parse(xml,kind,start,end)
+            return result
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            data = list(pool.map(retrieve, ("A75","A65")))
         payload = json.dumps(dict(start=start, series=combine(*data,start,end)), separators=(",",":"))
         db.execute("INSERT INTO weeks VALUES (?,?)", (week,payload))
         return payload
