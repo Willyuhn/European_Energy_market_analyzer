@@ -51,8 +51,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def download(kind, start, end, key):
     stamp = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y%m%d%H%M")
-    domain = "in_Domain" if kind == "A75" else "outBiddingZone_Domain"
-    params = {"documentType": kind, "processType": "A16", domain: ZONE,
+    domain = "in_Domain" if kind in ("A75","A68") else "outBiddingZone_Domain"
+    params = {"documentType": kind, "processType": "A33" if kind == "A68" else "A16", domain: ZONE,
               "periodStart": stamp(start), "periodEnd": stamp(end), "securityToken": key}
     url = "https://web-api.tp.entsoe.eu/api?" + urllib.parse.urlencode(params)
     with urllib.request.build_opener(NoRedirect()).open(url, timeout=34) as response:
@@ -105,6 +105,49 @@ def combine(generation, load, start, end):
     return {code:[values.get(t) for t in range(start,end,900)] for code,values in series.items()}
 
 
+def capacity(xml, year):
+    root = ET.fromstring(xml)
+    for tag in root.iter():
+        tag.tag = tag.tag.split("}")[-1]
+    result = {}
+    for ts in root.findall(".//TimeSeries"):
+        code = ts.findtext("MktPSRType/psrType")
+        if code not in ("B16", "B18", "B19", "B25"):
+            continue
+        if ts.findtext("inBiddingZone_Domain.mRID") != ZONE or ts.findtext("quantity_Measure_Unit.name") != "MAW":
+            continue
+        for period in ts.findall("Period"):
+            if not stamp(period.findtext("timeInterval/start")) <= bounds(f"{year}-06-01")[0] < stamp(period.findtext("timeInterval/end")):
+                continue
+            for point in period.findall("Point"):
+                value = float(point.findtext("quantity"))
+                if not math.isfinite(value) or value < 0 or result.setdefault(code, value) != value:
+                    raise ValueError("conflicting intervals")
+    if not result:
+        raise ValueError("coverage")
+    return result
+
+
+def annual():
+    folder = account() / ".enerlyzer-preview"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    def retrieve(year):
+        file = folder / f"net-mw-{year}.json"
+        try:
+            if file.is_file():
+                return json.loads(file.read_text())
+            a,b = bounds(f"{year}-06-01")
+            row = capacity(download("A68",a,b,token()),year)
+            temp = file.with_suffix(f".{os.getpid()}.tmp")
+            temp.write_text(json.dumps(row))
+            temp.replace(file)
+            return row
+        except Exception as exc:
+            return {"error":type(exc).__name__}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        return json.dumps(dict(zip([2025,2026],pool.map(retrieve,[2025,2026]))))
+
+
 def get(week):
     if week not in WEEKS:
         raise ValueError("week")
@@ -131,7 +174,7 @@ def get(week):
 
 if __name__ == "__main__":
     try:
-        print(get(sys.argv[1]))
+        print(annual() if sys.argv[1]=="capacity" else get(sys.argv[1]))
     except Exception as exc:
         # Never log exception bodies, URLs or credentials.
         label = str(exc) if type(exc) is ValueError and str(exc) in (
