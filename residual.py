@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 ZONE = "10Y1001A1001A82H"
 WEEKS = ["2025-01-13", "2025-04-14", "2025-07-14", "2025-10-20"]
+WEEKS += [(dt.date.fromisoformat(w) - dt.timedelta(days=7)).isoformat() for w in WEEKS]
 BERLIN = ZoneInfo("Europe/Berlin")
 
 
