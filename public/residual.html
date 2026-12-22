@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>[V4] Residual load | enerlyzer</title>
+<title>[V4] Residual load &amp; capacity | enerlyzer</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js"></script>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#0a0e14;color:#eef3fb;font:15px/1.5 system-ui,sans-serif}
@@ -34,37 +34,76 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 .annualNumbers div{background:#0d1520;border-radius:10px;padding:14px;color:#b9c9dc;font-size:13px}
 .annualNumbers strong{display:block;color:#51e3ce;font-size:25px;font-variant-numeric:tabular-nums}
 #yearStatus,#lastFive{margin:12px 0}#thresholdHours{color:#51e3ce}
+[hidden]{display:none!important}
+#peakView,#fossilView{min-width:0}#peakCards strong{font-size:clamp(20px,2.4vw,32px)}
+#peakCards>div:last-child{border:1px solid #51e3ce}#peakCards>div:first-child strong{color:#ffab72}#peakCards>div:nth-child(2) strong{color:#84a9ff}
+#bands{margin-bottom:16px}table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%;margin:16px 0}
+th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first-child{text-align:left}td:last-child{color:#51e3ce}
+#creditCompare{margin-top:12px;border-top:1px solid #283548;padding-top:10px}#creditCompare b{color:#51e3ce}
+@media(max-width:600px){#peakCards{grid-template-columns:repeat(2,minmax(0,1fr))}table{font-size:12px}th,td{padding:7px 3px}#mode{font-size:13px}}
 </style></head>
 <body><nav><a href="/#dashboard"><b>enerlyzer</b></a><a href="/#dashboard">← Solar dashboard</a></nav>
-<main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; storage</h1></div>
+<main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; storage</h1><label>Simulation <select id="mode"><option value="peak">Peak shaving · grid charging</option><option value="fossil">Fossil displacement · renewable surplus</option></select></label></div>
 <div class="line"><label>Data year <select id="year"><option>2025</option></select></label>
 <label>Month <select id="month"><option value="all">Full year</option><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select></label></div></header>
 <p id="status" role="status">Loading ENTSO-E…</p>
 <div id="results" hidden>
-<article id="metrics" aria-live="polite">
+<div class="annualNumbers" id="peakCards" aria-live="polite">
+<div>Historical peak<strong id="peakHistory"></strong></div>
+<div>Peak before storage<strong id="peakBase"></strong></div>
+<div>Battery peak reduction<strong id="peakDelta"></strong></div>
+<div><span id="peakLabel"></span><strong id="peakLeft"></strong></div>
+</div>
+<article id="metrics" hidden aria-live="polite">
 <div><small>Fossil remaining · model estimate</small><strong id="remaining"></strong></div>
 <p id="comparison"></p></article>
 <div class="layout"><aside class="box"><div class="line"><h2>Extra battery</h2><button id="reset">Reset</button></div>
 <div class="controls" id="battery"></div>
-<div class="line"><button id="largeCase">400 GW × 10 h</button><a href="#yearPanel">Annual hours ↓</a></div>
+<div class="line"><button id="largeCase">400 GW × 10 h</button><a id="hoursLink" href="#bands">Capacity hours ↓</a></div>
 <p class="note" id="duration"></p>
 <div id="ratingBox">
 <div class="line"><label for="rating">De-rating factor</label><output id="factor"></output></div>
 <input id="rating" type="range" min="0" max="100" step="1" value="100">
-<p id="firm"></p><p class="note">Your assumption for the share of installed power credited as firm capacity. 100% means full credit. This does not change physical dispatch or stored energy.</p></div>
+<p id="firm"></p><p class="note">Your assumption for the share of installed power credited as firm capacity. 100% means full credit. This does not change physical dispatch or stored energy.</p>
+<div id="creditCompare"><div class="line">Peak reduction factor <b id="computed"></b></div>
+<div class="line">Manual assumption <b id="assumed"></b></div>
+<p id="yearDelta"></p><p class="note" id="difference"></p>
+<p class="note">Annual peak reduction divided by battery power. Historical technical potential only. This is not ELCC or a reliability guarantee.</p></div></div>
 <hr>
 <h2>Additional renewables</h2>
 <label>Installed base <select id="base"><option value="2025">2025</option><option value="2026">2026</option></select></label>
 <p class="note" id="source"></p><div class="controls" id="renewables"></div>
 <p class="note">GW added to the selected annual fleet. The 2026 base already changes the 2025 output profile at +0 GW. Select 2025 to reproduce the historical baseline.</p>
 </aside>
-<section class="box"><div class="line"><h2><span id="resolution"></span> · GWh</h2><select id="metric" aria-label="Metric"><option value="fossil">Fossil generation</option><option value="residual">Load − wind &amp; solar</option><option value="gap">Load − all renewables</option></select></div>
+<section id="peakView" class="box">
+<div class="line"><h2>Residual load duration curve · GW</h2><span class="tag" id="peakPeriod"></span></div>
+<p class="note">Load less wind and solar, ranked separately for each scenario. Negative values indicate surplus. Grid charging can raise demand in low-load hours.</p>
+<div class="plot"><canvas id="peakCurve"></canvas></div>
+<div class="line"><label for="level">Residual load above <output id="levelLabel"></output></label><b id="levelHours"></b></div>
+<input id="level" type="range" min="0" max="100" step="0.5" value="50">
+<hr>
+<h2 id="profileTitle"></h2>
+<div class="plot short"><canvas id="peakProfile"></canvas></div>
+<p class="note" id="peakFlow"></p>
+</section>
+<section id="fossilView" hidden class="box"><div class="line"><h2><span id="resolution"></span> · GWh</h2><select id="metric" aria-label="Metric"><option value="fossil">Fossil generation</option><option value="residual">Load − wind &amp; solar</option><option value="gap">Load − all renewables</option></select></div>
 <div class="balance"><span id="impact"></span><p class="note" id="limit"></p></div>
 <div class="plot"><canvas id="powerPlot"></canvas></div>
 <div class="line"><h2>Average stored energy · GWh</h2><small id="cycles"></small></div>
 <div class="plot short"><canvas id="energy"></canvas></div>
 <p class="note" id="summary"></p></section></div>
-<section id="yearPanel" class="box" style="margin-bottom:16px">
+<section class="box" id="bands">
+<div class="line"><h2>Residual load by capacity band · <span id="bandPeriod"></span></h2>
+<select id="bandMode" aria-label="Hours by capacity band"><option value="on">Hours above lower edge</option><option value="full">Equivalent full-load hours</option></select></div>
+<div style="overflow:auto"><table><thead><tr><th>Band (GW)</th><th>Historical</th><th>Before storage</th><th>After storage</th></tr></thead><tbody id="bandRows"></tbody></table></div>
+<p class="note">Each quarter-hour strictly above a band’s lower edge counts as 0.25 h. Equivalent full-load hours divide the energy within each band by its width. These are potential hours of demand for capacity, not individual plant runtimes. Hydro, imports, nuclear and other sources can also cover this load.</p>
+</section>
+<details id="peakNotes" class="box"><summary>How the annual optimisation works</summary>
+<p>ENTSO-E A65 load minus A75 solar and wind. Historical uses measured output. The scenario scales each 2025 profile by the selected A68 fleet plus added GW divided by 2025 capacity. Wind keeps the observed mix. Other flexibility is not re-optimised.</p>
+<p>With perfect foresight over 2025, the battery minimises the highest positive residual load, then minimises throughput and the load ceiling during charging. It charges as late as feasible under these constraints. The grid can supply charging from any source. Losses apply on charge. January and December share the same boundary charge. No simultaneous charging and discharging.</p>
+<p>Months show slices of the annual plan. A monthly peak can rise during charging. Missing load, wind or solar intervals are skipped. The model does not optimise prices, power plant operation or cross-border flows. A lower peak does not establish a saving in fuel, emissions or firm capacity.</p>
+</details>
+<section hidden id="yearPanel" class="box" style="margin-bottom:16px">
 <div class="line"><h2>Fossil generation · annual duration curve</h2><span class="tag">DE-LU / 2025</span></div>
 <p class="note" id="yearStatus">Loading annual observations…</p>
 <div id="yearBody" hidden>
@@ -81,7 +120,7 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <p class="note">Each quarter-hour above the threshold counts as 0.25 h. Full-load hours divide remaining fossil energy by the scenario’s peak fossil output. These are aggregate estimates, not individual plant runtimes or a firm capacity requirement.</p>
 </div>
 </section>
-<details class="box"><summary>Data coverage, definitions &amp; assumptions</summary>
+<details hidden id="fossilNotes" class="box"><summary>Data coverage, definitions &amp; assumptions</summary>
 <p id="breakdown"></p><p id="historyNote"></p><p id="coverage"></p>
 <p>Installed net power comes from ENTSO-E A68 (14.1.A), an annual reference, not a live register. Solar is B16. Combined wind keeps the 2025 onshore/offshore output mix. Each profile is scaled by (selected annual capacity + additional GW) / 2025 capacity. Selecting 2026 therefore already changes the historical profile at zero additions. B25 is storage power, with no battery-only energy or state of charge inferred. Existing storage is implicit in the observed system.</p>
 <p>ENTSO-E Transparency Platform · A75 generation and A65 actual total load. Europe/Berlin local time. Each 15-minute slot represents one quarter of an hour. Coarser interval averages are held constant. Missing fossil, load, wind or solar intervals are excluded and stored energy is held constant. Gaps in other renewable series exclude the affected renewable gap values and any new supply credit for those intervals. Stored energy can still be dispatched against measured fossil output.</p>
@@ -90,7 +129,7 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <p>Illustrative counterfactual, with no modelling of trade, grid constraints, market redispatch or minimum output. Measured renewable surplus may already be exported. The result is a technical potential, not verified avoided generation.</p>
 </details></div>
 </main>
-<script src="/storage.js"></script>
+<script src="/storage.js?v=peak1"></script>
 <script>
 const el=id=>document.getElementById(id);
 const formatter=new Intl.NumberFormat('en-GB',{maximumFractionDigits:1});
@@ -111,7 +150,7 @@ for(const [id,title,unit,min,max,value,step] of options){
   el(id).onchange=render;
 }
 el('largeCase').onclick=()=>{el('power').value='400';el('capacity').value='4000';render()};
-el('reset').onclick=()=>{el('threshold').value='10';el('rating').value='100';el('base').value='2025';for(const [id,,,,,value] of options)el(id).value=value;render()};
+el('reset').onclick=()=>{el('threshold').value='10';el('level').value='50';el('rating').value='100';el('base').value='2025';for(const [id,,,,,value] of options)el(id).value=value;render()};
 let plots={},data=[],yearResult,yearTimer,yearKey='',yearChart;
 function chart(id,labels,sets){
   const datasets=sets.map(([label,data,color,fill=false])=>({label,data,borderColor:color,backgroundColor:color+'a0',fill,pointRadius:0,borderWidth:2}));
@@ -127,6 +166,7 @@ function chart(id,labels,sets){
 }
 function status(message,warn=false){el('status').textContent=message;el('status').className=warn?'warn':''}
 function renderRating(){
+  compareCredit();
   const power=+el('power').value;
   const credit=Number(el('rating').value);
   el('factor').value=credit+'%';
@@ -192,6 +232,99 @@ function scheduleYear(cfg,available){
     scheduleYear.opened=true;
   },180);
 }
+const seriesNames=['Historical','Scenario without battery','Scenario with battery'];
+const colors=['#ffab72','#84a9ff','#51e3ce'];
+let peakResult,peakKey,peakChart,peakSeries,peakRows,peakValid;
+function compareCredit(){
+  if(!peakResult)return;
+  const {factor,reduction}=peakResult;
+  const credit=Number(el('rating').value);
+  el('computed').textContent=factor==null?'—':fmt(factor)+'%';
+  el('assumed').textContent=credit+'%';
+  const diff=reduction-peakResult.power*credit/100;
+  el('difference').textContent=factor==null?'Set battery power to compare.':
+    'Model − assumption: '+gw(diff)+' GW · '+fmt(factor-credit)+' percentage points';
+}
+function drawBands(){
+  const key=el('bandMode').value==='full'?'fullHours':'hours';
+  el('bandRows').innerHTML=capacityBands(peakSeries).map(b=>
+    '<tr><th scope="row">'+b.low+'–'+b.high+'</th>'+b.values.map(v=>'<td>'+h(v[key])+'</td>').join('')+'</tr>'
+  ).join('');
+}
+function drawLevel(){
+  if(!peakSeries)return;
+  const level=+el('level').value;
+  const hours=peakSeries.map(a=>h(a.reduce((s,v)=>s+(v>level+1e-8 ? .25 : 0),0)));
+  el('levelLabel').value=fmt(level)+' GW';
+  el('levelHours').textContent=hours[1]+' → '+hours[2]+' with battery';
+  peakChart.data.datasets[3].data=[{x:0,y:level},{x:peakSeries[0].length/4,y:level}];
+  peakChart.update('none');
+}
+el('level').oninput=drawLevel;
+el('bandMode').onchange=drawBands;
+function drawCurve(){
+  const sets=peakSeries.map((values,i)=>{
+    const a=Float64Array.from(values).sort().reverse();
+    const points=[],stride=Math.max(1,Math.floor(a.length/900));
+    for(let j=0;j<a.length;j+=stride)points.push({x:j/4,y:a[j]});
+    points.push({x:a.length/4,y:a.at(-1)});
+    return {label:seriesNames[i],data:points,borderColor:colors[i],backgroundColor:colors[i],
+      borderDash:i===1?[6,4]:[],pointRadius:0,borderWidth:2};
+  });
+  sets.push({label:'Threshold',data:[],pointRadius:0,borderWidth:1,borderDash:[4,5],borderColor:'#b9c9dc'});
+  if(peakChart)peakChart.data.datasets=sets;
+  else peakChart=new Chart(el('peakCurve'),{type:'line',data:{datasets:sets},options:{
+    responsive:true,maintainAspectRatio:false,animation:false,parsing:false,interaction:{mode:'index',intersect:false},
+    plugins:{legend:{labels:{color:'#c6d6e8',boxWidth:14}}},scales:{
+      x:{type:'linear',min:0,title:{display:true,text:'Ranked hours',color:'#b8c5d5'},ticks:{color:'#a7bacd'}},
+      y:{beginAtZero:true,ticks:{color:'#a7bacd'},grid:{color:'#273548'}}}}});
+  drawLevel();
+}
+function renderPeak(cfg,rows,period,full){
+  const key=JSON.stringify(cfg);
+  if(key!==peakKey){
+    const solar=(cfg.base.solar+cfg.solar)/cfg.historical.solar-1;
+    const wind=(cfg.base.wind+cfg.wind)/cfg.historical.wind-1;
+    const profile=peakValid.map(x=>x.residual-x.solar*solar-x.wind*wind);
+    peakResult=peakDispatch(profile,cfg.power,cfg.capacity,cfg.eff/100);
+    Object.assign(peakResult,{profile,power:cfg.power});
+    peakKey=key;
+  }
+  const r=peakResult;
+  const periodName=full?'2025':'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[rows[0].month-1]+' 2025';
+  const start=rows[0].index,end=start+rows.length;
+  peakSeries=[rows.map(x=>x.residual),r.profile.slice(start,end),r.net.subarray(start,end)];
+  const peaks=peakSeries.map(a=>Math.max(0,...a));
+  el('peakPeriod').textContent=el('bandPeriod').textContent=periodName;
+  el('peakLabel').textContent='Peak after storage · '+periodName;
+  el('peakLeft').textContent=gw(peaks[2])+' GW';
+  el('peakBase').textContent=gw(peaks[1])+' GW';
+  el('peakHistory').textContent=gw(peaks[0])+' GW';
+  el('peakDelta').textContent=gw(peaks[1]-peaks[2])+' GW';
+  el('yearDelta').textContent=gw(r.reduction)+' GW annual peak reduction';
+  compareCredit();
+  const skipped=peakRows.length-peakValid.length;
+  status('ENTSO-E · DE-LU · '+periodName+' · '+h(rows.length/4)+' evaluated · Europe/Berlin'+
+    (skipped?' · '+h(skipped/4)+' excluded from the year. Charge held across gaps.':''));
+  drawCurve();
+  drawBands();
+  const labels=full?'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' '):
+    Array.from({length:period.at(-1).day},(_,i)=>String(i+1));
+  let charged=0,delivered=0;
+  const bars=peakSeries.slice(1).map((a,i)=>[seriesNames[i+1],labels.map(()=>null),colors[i+1]]);
+  rows.forEach((x,i)=>{
+    const j=(full?x.month:x.day)-1;
+    bars.forEach((b,k)=>b[1][j]=Math.max(b[1][j]??0,peakSeries[k+1][i]));
+    const change=(peakSeries[2][i]-peakSeries[1][i])/4;
+    charged+=Math.max(0,change);
+    delivered+=Math.max(0,-change);
+  });
+  el('profileTitle').textContent=(full?'Monthly':'Daily')+' peaks · GW · before and after storage';
+  chart('peakProfile',labels,bars);
+  el('peakFlow').textContent='Grid charge '+fmt(charged)+' GWh · Delivered '+fmt(delivered)+
+    ' GWh · Losses '+fmt(charged*(1-cfg.eff/100))+' GWh · Stored at start / end '+fmt(r.soc[start])+' / '+fmt(r.soc[end])+' GWh';
+}
+
 async function loadYear(){
   try{
     const response=await fetch('/api/operating-year');
@@ -208,6 +341,14 @@ async function loadYear(){
       const [day,month]=local.format((input.start+i*900)*1000).split('/').map(Number);
       for(let j=i;j<i+4;j++)Object.assign(data[j],{day,month});
     }
+    peakValid=[];
+    peakRows=input.rows.map(([load,solar,wind],i)=>{
+      const {day,month}=data[i];
+      if(![load,solar,wind].every(Number.isFinite))return {day,month,missing:true};
+      const row={day,month,index:peakValid.length,solar:solar/1000,wind:wind/1000,residual:(load-solar-wind)/1000};
+      peakValid.push(row);
+      return row;
+    });
     render();
   }catch{status('2025 observations or charts unavailable. Please reload.',true)}
 }
@@ -216,7 +357,14 @@ function render(){
   const cfg={};
   for(const [id,,unit] of options){cfg[id]=+el(id).value;el(id+'Val').value=cfg[id]+' '+unit}
   const month=el('month').value,full=month==='all';
-  const period=full?data:data.filter(x=>x.month===+month);
+  if(!peakRows)return;
+  const peak=el('mode').value!=='fossil';
+  for(const id of ['peakCards','peakView','peakNotes','bands','creditCompare'])el(id).hidden=!peak;
+  for(const id of ['metrics','fossilView','yearPanel','fossilNotes'])el(id).hidden=peak;
+  el('hoursLink').href=peak?'#bands':'#yearPanel';
+  el('hoursLink').textContent=peak?'Capacity hours ↓':'Annual hours ↓';
+  const source=peak?peakRows:data;
+  const period=full?source:source.filter(x=>x.month===+month);
   const rows=period.filter(x=>!x.missing);
   el('results').hidden=!rows.length;
   if(!rows.length)return status('No observations for this period.',true);
@@ -236,6 +384,11 @@ function render(){
     el(key+'Total').textContent=available?gw(cfg.base[key])+' + '+cfg[key]+' = '+gw(cfg.base[key]+cfg[key])+' GW':'—';
   }
   if(!available){cfg.solar=cfg.wind=0;cfg.base=cfg.historical={solar:1,wind:1}}
+  if(peak){
+    renderRating();
+    el('duration').textContent=cfg.power?fmt(cfg.capacity/cfg.power)+' h at rated power':'No discharge power';
+    return renderPeak(cfg,rows,period,full);
+  }
   const preceding=full?[]:data.filter(x=>!x.missing&&x.month<+month);
   const r=dispatch(rows,cfg,preceding), metric=el('metric').value, duration=cfg.power?cfg.capacity/cfg.power:0;
   renderRating();
@@ -284,6 +437,7 @@ if(link.get('battery')==='400x10'){
 }
 if(['2025','2026'].includes(link.get('base')))el('base').value=link.get('base');
 if(link.get('metric')==='residual')el('metric').value='residual';
-el('base').onchange=el('metric').onchange=el('month').onchange=render;
+if(link.get('mode')==='fossil')el('mode').value='fossil';
+el('mode').onchange=el('base').onchange=el('metric').onchange=el('month').onchange=render;
 loadYear();
 </script></body></html>
