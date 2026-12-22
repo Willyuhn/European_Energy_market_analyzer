@@ -20,7 +20,7 @@ async function dashboard(){
     appendChild(option){ this.value = option.value; },
     addEventListener(event, fn){ this[event] = fn; }
   };
-  const responses = {years:{years:[2025]}, yearly:{data:rows}, monthly:{data:monthly},
+  const responses = {residual:{series:{load:Array(672).fill(10000),B16:Array(672).fill(5000),B18:Array(672).fill(1000),B19:Array(672).fill(2000)}},years:{years:[2025]}, yearly:{data:rows}, monthly:{data:monthly},
                      daily:{data:[{...monthly[0],day:1}]}};
   const context = {
     document:{getElementById:element, querySelectorAll:()=>[], createElement:()=>({})},
@@ -42,6 +42,7 @@ async function dashboard(){
 
 function verify(charts, expected){
   keys.forEach((key,i)=>{
+    if(i===3) return;
     const chart = charts['c'+(i+1)];
     const ranked = [...expected].sort((a,b)=>b[key]-a[key]);
     assert.deepEqual(chart.labels,ranked.map(r=>r.country==='AT'?'Austria':'Belgium'),key);
@@ -51,6 +52,10 @@ function verify(charts, expected){
 
 test('initial load and return from a single zone',async()=>{
   const {charts,select,nodes} = await dashboard();
+  assert.equal(nodes.gapValue0.textContent,'336');
+  assert.equal(nodes.gapValue3.textContent,'Unavailable');
+  assert.match(html,/metric=residual&amp;week=2025-04-14/);
+  assert.equal(charts.c4,undefined);
   verify(charts,rows);
   await select('zone','AT');
   assert.equal(charts.c3.labels.length,12);
