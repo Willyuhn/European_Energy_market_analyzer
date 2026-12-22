@@ -78,6 +78,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
     }:null})
   };
   await require('node:vm').runInNewContext(js,context);
+  assert.equal(nodes.status.textContent,'ENTSO-E · DE-LU · 2025');
   assert.equal(nodes.peakView.hidden,false);
   assert.equal(nodes.metrics.hidden,true);
   assert.equal(plots.peakCurve.data.datasets.length,4);
@@ -120,9 +121,9 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.match(nodes.cycles.textContent,/4.6 GWh at start/);
   assert.equal(plots.powerPlot.data.datasets[1].data.reduce((a,b)=>a+b),feb);
   nodes.month.value='3';nodes.month.onchange();
-  assert.match(nodes.status.textContent,/743 h/);
+  assert.equal(plots.powerPlot.data.datasets[0].data.reduce((a,b)=>a+b),30*743);
   nodes.month.value='10';nodes.month.onchange();
-  assert.match(nodes.status.textContent,/745 h/);
+  assert.equal(plots.powerPlot.data.datasets[0].data.reduce((a,b)=>a+b),30*745);
   nodes.solar.value='5'; nodes.solar.oninput();
   nodes.solar.value='10'; nodes.solar.oninput();
   assert.equal(pending.length,1);
