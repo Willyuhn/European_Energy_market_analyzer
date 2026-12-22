@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import math
 import os
+import pwd
 import re
 import sqlite3
 import sys
@@ -22,10 +23,19 @@ def bounds(week):
     return tuple(int((start + dt.timedelta(days=d)).timestamp()) for d in (0, 7))
 
 
+def account():
+    # Passenger can set HOME to the application directory.
+    roots = [Path(pwd.getpwuid(os.getuid()).pw_dir), Path.home(), *Path(__file__).resolve().parents]
+    for root in roots:
+        if (root / "enerlyzer-etl" / ".env").is_file():
+            return root
+    raise ValueError("configuration")
+
+
 def token():
     # Do not source the ETL file or propagate any of its settings.
     pattern = re.compile(r'^\s*(?:export\s+)?(?:ENTSO_?E|TP)_?(?:API_?)?(?:SECURITY_?)?(?:TOKEN|KEY)\s*=\s*["\x27]?([A-Za-z0-9._-]{12,})', re.I)
-    with (Path.home() / "enerlyzer-etl" / ".env").open() as config:
+    with (account() / "enerlyzer-etl" / ".env").open() as config:
         for line in config:
             match = pattern.match(line)
             if match:
@@ -98,7 +108,7 @@ def get(week):
     if week not in WEEKS:
         raise ValueError("week")
     start, end = bounds(week)
-    folder = Path.home() / ".enerlyzer-preview"
+    folder = account() / ".enerlyzer-preview"
     folder.mkdir(mode=0o700, exist_ok=True)
     with sqlite3.connect(folder / "pilot.sqlite", timeout=35) as db:
         db.execute("CREATE TABLE IF NOT EXISTS weeks (day TEXT PRIMARY KEY, payload TEXT)")
