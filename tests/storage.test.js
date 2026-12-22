@@ -86,7 +86,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.match(nodes.bandRows.innerHTML,/20–30/);
   const old=nodes.peakLeft.textContent;
   nodes.rating.value='65';nodes.rating.oninput();
-  assert.equal(nodes.assumed.textContent,'65%');
+  assert.equal(nodes.factor.value,'65%');
   assert.equal(nodes.peakLeft.textContent,old);
   nodes.month.value='2';nodes.month.onchange();
   assert.equal(plots.peakProfile.data.labels.length,28);
@@ -98,7 +98,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   nodes.mode.value='fossil';nodes.mode.onchange();
   assert.equal(nodes.peakView.hidden,true);
   assert.equal(nodes.metrics.hidden,false);
-  assert.doesNotMatch(html,/StromVKG|Annex 4|id="week"/i);
+  assert.doesNotMatch(html,/ELCC|reliability guarantee|StromVKG|Annex 4|id="week"/i);
   assert.equal(plots.powerPlot.data.labels.length,12);
   assert.equal(nodes.hoursOn.textContent,'8,759.5 h');
   assert.equal(nodes.thresholdHours.textContent,'0 h');
@@ -109,7 +109,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   const remaining=nodes.remaining.textContent;
   for(const factor of [0,40,100]){
     nodes.rating.value=factor;nodes.rating.oninput();
-    assert.equal(nodes.firm.textContent,factor*4+' GW credited at 400 GW installed');
+    assert.equal(nodes.firm.textContent,'400 GW × '+factor+'% = '+factor*4+' GW credited');
     assert.equal(nodes.remaining.textContent,remaining);
   }
   nodes.reset.onclick();
