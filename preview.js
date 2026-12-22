@@ -51,5 +51,6 @@ function createPreview(request = fetch) {
   });
 }
 
-if (require.main === module) createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0");
+// Hostinger loads the entry point via require(). Only the Node test runner skips binding.
+if (!process.env.NODE_TEST_CONTEXT) createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0");
 module.exports = createPreview;
