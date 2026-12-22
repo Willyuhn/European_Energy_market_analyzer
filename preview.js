@@ -14,6 +14,10 @@ function pilot(week) {
         (err, output) => {
           let data;
           try { data = JSON.parse(output); } catch { data = {error:"Importer unavailable"}; }
+          if (week === "capacity") {
+            console.log("DE-LU pilot · A68 MW", JSON.stringify(data));
+            return resolve(data);
+          }
           if (err || !data.series) {
             console.warn("DE-LU pilot", week, err?.code || data.error, data.status);
             setTimeout(() => cache.delete(week), 900000).unref();
@@ -65,6 +69,9 @@ function createPreview(request = fetch) {
       if (url.pathname === "/residual") {
         return res.writeHead(200, {"Content-Type":"text/html; charset=utf-8"}).end(lab);
       }
+      if (url.pathname === "/api/capacity") {
+        return res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify(await pilot("capacity")));
+      }
       if (url.pathname === "/api/residual") {
         const week = url.searchParams.get("week");
         if (!weeks.includes(week)) return res.writeHead(400).end();
@@ -94,6 +101,7 @@ function createPreview(request = fetch) {
 // Hostinger loads the entry point via require(). Only the Node test runner skips binding.
 if (!process.env.NODE_TEST_CONTEXT) {
   createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0", async () => {
+    pilot("capacity");
     // At most four fixed historical weeks. The importer reuses persisted SQLite rows.
     for (const week of weeks) {
       const row = await pilot(week);
