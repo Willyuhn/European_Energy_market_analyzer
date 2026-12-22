@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>[V4] Residual load | enerlyzer</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a0e14;color:#eef3fb;font:15px/1.5 system-ui,sans-serif}
+main,nav{max-width:1220px;margin:auto;padding:20px}nav,header,.line{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+nav{border-bottom:1px solid #283244}a{color:#56e6d0;text-decoration:none}nav b{font-size:21px}
+h1,h2,p{margin:0}h1{font-size:clamp(28px,4vw,44px);letter-spacing:-.04em}h2{font-size:17px}
+small,.note,summary{color:#a7bacd;font-size:13px}summary{cursor:pointer}label,output{font-size:14px}output{color:#56e6d0;font-weight:650}
+select,button{padding:10px 12px;color:#eef3fb;background:#172031;border:1px solid #364359;border-radius:8px;font:inherit;cursor:pointer}
+input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
+.box,article{background:#141c29;border:1px solid #283548;border-radius:14px;padding:18px;min-width:0}
+#metrics,.layout,.controls{display:grid;gap:14px;margin:18px 0}#metrics{grid-template-columns:repeat(4,1fr)}
+.layout{grid-template-columns:290px minmax(0,1fr)}article strong{display:block;font:600 clamp(21px,2.4vw,31px)/1.6 ui-monospace,monospace}
+.controls{gap:7px}.plot{height:300px;position:relative;margin:14px 0}.short{height:154px}
+#status{margin-top:16px;color:#67e7d3}#status.warn{color:#ffd47d}hr{border:0;border-top:1px solid #293549;margin:18px 0}
+#results[hidden]{display:none}details p{margin:10px 0;color:#bdcbe0}.tag{color:#59e4d1;letter-spacing:.13em;font-weight:700;font-size:11px}
+@media(max-width:850px){.layout{grid-template-columns:1fr}#metrics,.controls{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:12px}.box,article{padding:12px}}
+@media(max-width:520px){.controls{grid-template-columns:1fr}select{max-width:100%}#metrics{gap:6px}article strong{font-size:18px}}
+</style></head>
+<body><nav><a href="/#dashboard"><b>enerlyzer</b></a><a href="/#dashboard">← Solar dashboard</a></nav>
+<main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; storage</h1></div>
+<div class="line"><select id="week" aria-label="Week starting">
+<option value="2025-01-13">13–19 Jan 2025</option><option value="2025-04-14">14–20 Apr 2025</option>
+<option value="2025-07-14">14–20 Jul 2025</option><option value="2025-10-20">20–26 Oct 2025</option>
+<option value="demo">Synthetic example</option></select>
+<select id="day" aria-label="Day"><option value="-1">Full week</option></select></div></header>
+<p id="status" role="status">Loading ENTSO-E…</p>
+<div id="results" hidden>
+<div id="metrics"></div>
+<div class="layout"><aside class="box"><div class="line"><h2>Battery</h2><button id="reset">Reset</button></div>
+<div class="controls" id="battery"></div>
+<p class="note" id="duration"></p><hr>
+<h2>Additional renewables</h2><div class="controls" id="renewables"></div>
+<p class="note">Scales observed solar and wind profiles. All scenarios start at the beginning of the selected period.</p>
+<hr><h2>Capacity market</h2><p id="firm"></p><p class="note">StromVKG · Annex 4 · long-duration auction only. Separate from dispatch.</p></aside>
+<section class="box"><div class="line"><h2>Power · GW</h2><select id="metric" aria-label="Metric"><option value="fossil">Fossil generation</option><option value="residual">Load − wind &amp; solar</option><option value="gap">Load − all renewables</option></select></div>
+<div class="plot"><canvas id="power"></canvas></div>
+<div class="line"><h2>Stored energy · GWh</h2><small id="cycles"></small></div>
+<div class="plot short"><canvas id="energy"></canvas></div>
+<p class="note" id="summary"></p></section></div>
+<details class="box"><summary>Data coverage, definitions &amp; assumptions</summary>
+<p id="coverage"></p>
+<p>ENTSO-E Transparency Platform · A75 generation and A65 actual total load. Europe/Berlin local time. Each 15-minute slot represents one quarter of an hour. Coarser interval averages are held constant. Missing intervals in a reported input block the simulation.</p>
+<p>Fossil includes B02–B08. Renewables include B01, B09, B11–13, B15–16 and B18–19. Pumped storage, batteries, nuclear, waste and unclassified output are excluded from both groups. Positive supply gaps are summed separately from surpluses. They can also be met by imports or nuclear.</p>
+<p>Extra renewables first reduce local fossil output up to the renewable supply gap. The battery charges from remaining renewable surplus only. No simultaneous charge and discharge. Usable energy is measured at discharge, with all round-trip losses on charging. Full power assumed available. Starting energy is credited separately from charging within the period.</p>
+<p>Illustrative counterfactual, with no modelling of trade, grid constraints, market redispatch or minimum output. Measured renewable surplus may already be exported. The result is a technical potential, not verified avoided generation.</p>
+<a href="https://www.gesetze-im-internet.de/stromvkg/anlage_4.html">StromVKG · Annex 4</a></details></div>
+</main>
+<script>
+function simulate(rows, cfg) {
+  let soc=cfg.initial*cfg.capacity/100;
+  const result={base:0,direct:0,discharged:0,charged:0,left:0,peak:0,positive:0,trace:[]};
+  for(const r of rows){
+    const extra=(cfg.solar*r.solar+cfg.wind*r.wind)/100;
+    const direct=Math.min(r.fossil,extra,Math.max(0,r.gap));
+    const remaining=r.fossil-direct;
+    const surplus=Math.max(0,extra-r.gap);
+    const charge=Math.min(cfg.power,surplus,(cfg.capacity-soc)*4/(cfg.eff/100));
+    const discharge=surplus>0 ? 0 : Math.min(cfg.power,remaining,soc*4);
+    soc=Math.max(0,Math.min(cfg.capacity,soc+(charge*cfg.eff/100-discharge)/4));
+    result.base+=r.fossil/4;
+    result.direct+=direct/4;
+    result.discharged+=discharge/4;
+    result.charged+=charge/4;
+    result.left+=(remaining-discharge)/4;
+    result.peak=Math.max(result.peak,remaining-discharge);
+    result.positive+=Math.max(0,r.gap)/4;
+    result.trace.push({...r,soc,after:remaining-discharge,shift:charge-discharge,extra});
+  }
+  return result;
+}
+function decode({series,start}) {
+  const relevant=['load','B01','B02','B03','B04','B05','B06','B07','B08','B09','B11','B12','B13','B15','B16','B18','B19'];
+  return series.load.map((mw,i)=>{
+    const t=(start+i*900)*1000;
+    if(relevant.some(k=>series[k]&&!Number.isFinite(series[k][i]))) return {t,missing:true};
+    const sum=(...keys)=>keys.reduce((s,k)=>s+(series[k]?.[i]??0),0)/1000;
+    const wind=sum('B18','B19'), solar=sum('B16'), residual=mw/1000-wind-solar;
+    return {t,wind,solar,residual,gap:residual-sum('B01','B09','B11','B12','B13','B15'),
+      fossil:sum('B02','B03','B04','B05','B06','B07','B08')};
+  });
+}
+function sample(){
+  return Array.from({length:672},(_,i)=>{
+    const h=i%96/4, wind=18+12*Math.sin(i/50), solar=Math.max(0,42*Math.sin((h-6)*Math.PI/13));
+    const residual=52+9*Math.sin((h-11)*Math.PI/12)-wind-solar;
+    return {t:Date.UTC(2025,0,12,23,i*15),solar,wind,residual,gap:residual-8,fossil:Math.max(0,residual-8)};
+  });
+}
+const el=id=>document.getElementById(id);
+const fmt=x=>x.toLocaleString('en-GB',{maximumFractionDigits:1});
+const options=[
+ ['power','Power','GW',0,400,20,1],['capacity','Usable energy','GWh',0,2000,80,5],
+ ['initial','Initial charge','%',0,100,0,5],['eff','Round-trip efficiency','%',60,100,92,1],
+ ['solar','Solar output uplift','%',0,200,0,5],['wind','Wind output uplift','%',0,200,0,5]];
+for(const [id,title,unit,min,max,value,step] of options){
+  el(['solar','wind'].includes(id)?'renewables':'battery').insertAdjacentHTML('beforeend',
+    '<label><span class="line">'+title+'<output id="'+id+'Val"></output></span><input id="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'"></label>');
+  el(id).oninput=render;
+}
+el('reset').onclick=()=>{for(const [id,,,,,value] of options)el(id).value=value;render()};
+const berlin=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',weekday:'short',day:'2-digit',month:'short'});
+const clock=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});
+let data=[],generation=0,plots={},codes='';
+function chart(id,labels,sets){
+  const datasets=sets.map(([label,data,color,fill=false])=>({label,data,borderColor:color,backgroundColor:color+'24',fill,pointRadius:0,borderWidth:2}));
+  if(plots[id]){plots[id].data={labels,datasets};plots[id].update('none');return}
+  plots[id]=new Chart(el(id),{type:'line',data:{labels,datasets},options:{responsive:true,maintainAspectRatio:false,animation:false,
+    interaction:{mode:'index',intersect:false},plugins:{legend:{display:id==='power',labels:{color:'#c6d6e8',boxHeight:2,boxWidth:18}}},
+    scales:{x:{ticks:{maxTicksLimit:5,maxRotation:0,color:'#a7bacd'},grid:{display:false}},y:{beginAtZero:true,ticks:{color:'#a7bacd'},grid:{color:'#273548'}}}}});
+}
+function status(message,warn=false){el('status').textContent=message;el('status').className=warn?'warn':''}
+function render(){
+  const cfg={};
+  for(const [id,,unit] of options){cfg[id]=+el(id).value;el(id+'Val').value=cfg[id]+' '+unit}
+  const demo=el('week').value==='demo';
+  const rows=data.filter(r=>el('day').value==='-1'||berlin.format(r.t)===el('day').value);
+  const missing=rows.filter(r=>r.missing).length;
+  el('results').hidden=!rows.length||missing>0;
+  if(missing)return status(missing+' incomplete intervals. Try another day or week. No totals calculated.',true);
+  if(!rows.length)return;
+  status((demo?'Synthetic example · no measured data':'ENTSO-E · DE-LU')+'  /  '+rows.length/4+' hours  /  Europe/Berlin',demo);
+  const r=simulate(rows,cfg), metric=el('metric').value, duration=cfg.power?cfg.capacity/cfg.power:0;
+  const factor=({10:.58,11:.62,12:.66,13:.69,14:.72,15:.75,16:.77,17:.80,18:.82,19:.84,20:.85,21:.87,22:.88,23:.89,24:.89})[duration];
+  el('duration').textContent=cfg.power?fmt(duration)+' h at rated power':'No discharge power';
+  el('firm').textContent=factor?fmt(factor*cfg.power)+' GW credited at '+fmt(100*factor)+'%':'Select an exact 10–24 h class, e.g. 20 GW / 200 GWh.';
+  const kpis=[['Fossil generation',r.base],['Direct replacement',r.direct],['Battery delivery',r.discharged],['Fossil remaining',r.left]];
+  el('metrics').innerHTML=kpis.map(([title,value],i)=>'<article><small>'+title+'</small><strong style="color:'+['#ff9b72','#a5b4fc','#51e3ce','#edf4ff'][i]+'">'+fmt(value)+' <small>GWh</small></strong></article>').join('');
+  const labels=rows.map(d=>berlin.format(d.t)+' '+clock.format(d.t));
+  const trace=r.trace;
+  chart('power',labels,[[el('metric').selectedOptions[0].textContent,trace.map(x=>x[metric]),'#ff9b72'],
+    [metric==='fossil'?'Remaining fossil':'After additions & storage',trace.map(x=>metric==='fossil'?x.after:x[metric]-x.extra+x.shift),'#51e3ce',true]]);
+  chart('energy',labels,[['Stored energy',trace.map(x=>x.soc),'#8fafff',true]]);
+  el('cycles').textContent=fmt(cfg.capacity*cfg.initial/100)+' GWh at start · '+fmt(trace.at(-1).soc)+' GWh at end';
+  el('summary').textContent='Battery coverage: '+(r.base?fmt(100*r.discharged/r.base)+'%':'—')+' of original fossil output · Charging: '+fmt(r.charged)+' GWh · Remaining fossil peak: '+fmt(r.peak)+' GW · Original positive renewable gap: '+fmt(r.positive)+' GWh';
+  el('coverage').textContent=demo?'Generated example only.':('Reported series: '+codes+'. Categories not reported for the entire week are omitted.');
+}
+async function load(){
+  const id=++generation,week=el('week').value;
+  data=[];el('results').hidden=true;el('day').length=1;el('day').value='-1';status('Loading ENTSO-E…');
+  try{
+    if(week==='demo')data=sample();
+    else{
+      const response=await fetch('/api/residual?week='+week);
+      if(!response.ok)throw Error();
+      const raw=await response.json();
+      if(id!==generation)return;
+      data=decode(raw);codes=Object.keys(raw.series).sort().join(', ');
+    }
+    for(const day of new Set(data.map(r=>berlin.format(r.t))))el('day').add(new Option(day,day));
+    render();
+  } catch {
+    if(id===generation)status('Data or chart unavailable. Try another week or choose Synthetic example.',true);
+  }
+}
+el('week').onchange=load;el('day').onchange=el('metric').onchange=render;load();
+</script></body></html>
