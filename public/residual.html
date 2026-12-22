@@ -37,7 +37,7 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <p class="note">Scales observed solar and wind profiles. All scenarios start at the beginning of the selected period.</p>
 <hr><h2>Capacity market</h2><p id="firm"></p><p class="note">StromVKG · Annex 4 · long-duration auction only. Separate from dispatch.</p></aside>
 <section class="box"><div class="line"><h2>Power · GW</h2><select id="metric" aria-label="Metric"><option value="fossil">Fossil generation</option><option value="residual">Load − wind &amp; solar</option><option value="gap">Load − all renewables</option></select></div>
-<div class="plot"><canvas id="power"></canvas></div>
+<div class="plot"><canvas id="powerPlot"></canvas></div>
 <div class="line"><h2>Stored energy · GWh</h2><small id="cycles"></small></div>
 <div class="plot short"><canvas id="energy"></canvas></div>
 <p class="note" id="summary"></p></section></div>
@@ -109,7 +109,7 @@ function chart(id,labels,sets){
   const datasets=sets.map(([label,data,color,fill=false])=>({label,data,borderColor:color,backgroundColor:color+'24',fill,pointRadius:0,borderWidth:2}));
   if(plots[id]){plots[id].data={labels,datasets};plots[id].update('none');return}
   plots[id]=new Chart(el(id),{type:'line',data:{labels,datasets},options:{responsive:true,maintainAspectRatio:false,animation:false,
-    interaction:{mode:'index',intersect:false},plugins:{legend:{display:id==='power',labels:{color:'#c6d6e8',boxHeight:2,boxWidth:18}}},
+    interaction:{mode:'index',intersect:false},plugins:{legend:{display:id==='powerPlot',labels:{color:'#c6d6e8',boxHeight:2,boxWidth:18}}},
     scales:{x:{ticks:{maxTicksLimit:5,maxRotation:0,color:'#a7bacd'},grid:{display:false}},y:{beginAtZero:true,ticks:{color:'#a7bacd'},grid:{color:'#273548'}}}}});
 }
 function status(message,warn=false){el('status').textContent=message;el('status').className=warn?'warn':''}
@@ -131,7 +131,7 @@ function render(){
   el('metrics').innerHTML=kpis.map(([title,value],i)=>'<article><small>'+title+'</small><strong style="color:'+['#ff9b72','#a5b4fc','#51e3ce','#edf4ff'][i]+'">'+fmt(value)+' <small>GWh</small></strong></article>').join('');
   const labels=rows.map(d=>berlin.format(d.t)+' '+clock.format(d.t));
   const trace=r.trace;
-  chart('power',labels,[[el('metric').selectedOptions[0].textContent,trace.map(x=>x[metric]),'#ff9b72'],
+  chart('powerPlot',labels,[[el('metric').selectedOptions[0].textContent,trace.map(x=>x[metric]),'#ff9b72'],
     [metric==='fossil'?'Remaining fossil':'After additions & storage',trace.map(x=>metric==='fossil'?x.after:x[metric]-x.extra+x.shift),'#51e3ce',true]]);
   chart('energy',labels,[['Stored energy',trace.map(x=>x.soc),'#8fafff',true]]);
   el('cycles').textContent=fmt(cfg.capacity*cfg.initial/100)+' GWh at start · '+fmt(trace.at(-1).soc)+' GWh at end';
