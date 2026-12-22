@@ -22,3 +22,16 @@ class Pilot(unittest.TestCase):
         self.assertEqual(parse(out,'A65',a,b)['load'][a],20)
         with self.assertRaises(ValueError):
             combine({}, {}, a,b)
+
+class Capacity(unittest.TestCase):
+    def test_capacity(self):
+        from residual import capacity
+        xml=f"""<Document xmlns="urn:test"><TimeSeries><inBiddingZone_Domain.mRID>{ZONE}</inBiddingZone_Domain.mRID>
+        <quantity_Measure_Unit.name>MAW</quantity_Measure_Unit.name>
+        <MktPSRType><psrType>B16</psrType></MktPSRType><Period><timeInterval>
+        <start>2024-12-31T23:00Z</start><end>2025-12-31T23:00Z</end></timeInterval>
+        <resolution>P1Y</resolution><Point><position>1</position><quantity>86951.58</quantity></Point>
+        </Period></TimeSeries></Document>"""
+        self.assertEqual(capacity(xml,2025),{'B16':86951.58})
+        with self.assertRaises(ValueError):
+            capacity(xml,2026)
