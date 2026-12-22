@@ -33,7 +33,7 @@ test('pilot UI is available and arbitrary upstream weeks are refused', async t =
   t.after(() => server.close());
   const get = path => fetch("http://127.0.0.1:" + server.address().port + path);
   assert.match(await (await get("/")).text(), /href="\/residual"/);
-  assert.match(await (await get("/residual")).text(), /Residual load &amp; storage/);
+  assert.match(await (await get("/residual")).text(), /Residual load &amp; BESS/);
   assert.equal((await get("/api/residual?week=2029-01-01")).status,400);
   assert.equal((await get("/residual.py")).status,404);
 });
