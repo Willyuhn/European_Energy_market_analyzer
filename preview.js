@@ -5,7 +5,7 @@ const path = require("node:path");
 
 const {execFile} = require("node:child_process");
 const weeks = ["2025-01-13","2025-04-14","2025-07-14","2025-10-20"];
-const {fleet,decode,dispatch} = require("./public/storage.js");
+const {fleet,decode,dispatch,backupPeak} = require("./public/storage.js");
 const previous = week=>new Date(Date.parse(week)-7*86400000).toISOString().slice(0,10);
 
 async function checkWeek(week, current, prior){
@@ -18,6 +18,17 @@ async function checkWeek(week, current, prior){
     const r=dispatch(rows,cfg,history);
     const full=dispatch(rows,cfg,[],true);
     const round=n=>+n.toFixed(2);
+    if(year===2025 && week===weeks[0]){
+      const load=rows.map(x=>x.residual);
+      const base=Math.max(...load);
+      const cases=[[60,120],[60,240],[100,200],[100,400],[125,1000],[200,2000]];
+      console.log("January cyclic peak check",round(base),JSON.stringify(cases.map(([power,capacity])=>{
+        const current=dispatch(rows,{...cfg,power,capacity},history);
+        const original=Math.max(...current.trace.map(x=>x.residual+x.shift));
+        const optimized=backupPeak(load,power,capacity,.92);
+        return [power,capacity,round(original),round(optimized),round(base-optimized)];
+      })));
+    }
     // Sensitivity only. Fill reservoir gaps with the largest observed output
     // of the two weeks. Keep both the cached data and the dashboard unchanged.
     const maxHydro=Math.max(...[prior,current].flatMap(d=>d.series.B12||[]).filter(Number.isFinite));
