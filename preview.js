@@ -19,7 +19,11 @@ function pilot(week) {
             setTimeout(() => cache.delete(week), 900000).unref();
             return resolve({error:"ENTSO-E data unavailable for this week"});
           }
-          console.log("DE-LU pilot", week, Object.keys(data.series).join(","), data.series.load.length);
+          const missing = Object.entries(data.series).filter(([,xs])=>xs.includes(null)).map(([k])=>k);
+          const fossil = Object.entries(data.series).filter(([k])=>/^B0[2-8]$/.test(k));
+          const total = fossil.some(([,xs])=>xs.includes(null)) ? "incomplete" :
+            (fossil.reduce((sum,[,xs])=>sum+xs.reduce((a,b)=>a+b,0),0)/4000).toFixed(2);
+          console.log("DE-LU pilot", week, data.series.load.length, "slots; incomplete:",missing.join(",")||"none","fossil GWh:",total);
           resolve(data);
         });
     });
@@ -42,7 +46,9 @@ const valid = {
 
 function createPreview(request = fetch) {
   const page = fs.readFileSync(path.join(__dirname, "public/index.html"), "utf8")
-    .replace("<title>", "<title>[V4] ");
+    .replace("<title>", "<title>[V4] ")
+    .replace('<div class="sub">', '<div style="margin:14px 0"><a style="color:#00f5d4" href="/residual">Residual load &amp; storage ↗</a></div><div class="sub">');
+  const lab = fs.readFileSync(path.join(__dirname, "public/residual.html"));
   return http.createServer(async (req, res) => {
     res.setHeader("X-Robots-Tag", "noindex, nofollow");
     res.setHeader("Cache-Control", "no-store");
@@ -55,6 +61,9 @@ function createPreview(request = fetch) {
       }
       if (url.pathname === "/250509_PGB9975_1.jpg") {
         return res.writeHead(302, {Location:"https://www.enerlyzer.org/250509_PGB9975_1.jpg"}).end();
+      }
+      if (url.pathname === "/residual") {
+        return res.writeHead(200, {"Content-Type":"text/html; charset=utf-8"}).end(lab);
       }
       if (url.pathname === "/api/residual") {
         const week = url.searchParams.get("week");
@@ -84,6 +93,12 @@ function createPreview(request = fetch) {
 
 // Hostinger loads the entry point via require(). Only the Node test runner skips binding.
 if (!process.env.NODE_TEST_CONTEXT) {
-  createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0", () => pilot(weeks[0]));
+  createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0", async () => {
+    // At most four fixed historical weeks. The importer reuses persisted SQLite rows.
+    for (const week of weeks) {
+      const row = await pilot(week);
+      if (row.error) break;
+    }
+  });
 }
 module.exports = createPreview;
