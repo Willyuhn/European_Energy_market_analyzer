@@ -117,7 +117,7 @@ function prepareYear(){
 function createPreview(request = fetch) {
   const page = fs.readFileSync(path.join(__dirname, "public/index.html"), "utf8")
     .replace("<title>", "<title>[V4] ")
-    .replace('<div class="sub">', '<div style="margin:14px 0"><a style="color:#00f5d4" href="/residual">Residual load &amp; storage ↗</a></div><div class="sub">');
+    .replace('<div class="sub">', '<div style="margin:14px 0"><a style="color:#00f5d4" href="/residual">Residual load &amp; BESS ↗</a></div><div class="sub">');
   const lab = fs.readFileSync(path.join(__dirname, "public/residual.html"));
   return http.createServer(async (req, res) => {
     res.setHeader("X-Robots-Tag", "noindex, nofollow");
