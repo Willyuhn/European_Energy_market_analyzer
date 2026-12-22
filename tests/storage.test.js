@@ -59,6 +59,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   }
   insert(html.split('<script>')[0]);
   nodes.month.value='all';
+  nodes.mode.value='peak';
   nodes.metric.value='fossil';
   const pending=[];
   nodes.base.value='2025';
@@ -77,6 +78,26 @@ test('dashboard renders, updates controls and switches from annual to daily tota
     }:null})
   };
   await require('node:vm').runInNewContext(js,context);
+  assert.equal(nodes.peakView.hidden,false);
+  assert.equal(nodes.metrics.hidden,true);
+  assert.equal(plots.peakCurve.data.datasets.length,4);
+  assert.equal(plots.peakProfile.data.labels.length,12);
+  assert.equal(nodes.peakHistory.textContent,'30.00 GW');
+  assert.match(nodes.bandRows.innerHTML,/20–30/);
+  const old=nodes.peakLeft.textContent;
+  nodes.rating.value='65';nodes.rating.oninput();
+  assert.equal(nodes.assumed.textContent,'65%');
+  assert.equal(nodes.peakLeft.textContent,old);
+  nodes.month.value='2';nodes.month.onchange();
+  assert.equal(plots.peakProfile.data.labels.length,28);
+  nodes.bandMode.value='full';nodes.bandMode.onchange();
+  assert.match(nodes.bandRows.innerHTML,/672 h/);
+  nodes.power.value='0';nodes.power.onchange();
+  assert.equal(nodes.computed.textContent,'—');
+  nodes.month.value='all';nodes.reset.onclick();
+  nodes.mode.value='fossil';nodes.mode.onchange();
+  assert.equal(nodes.peakView.hidden,true);
+  assert.equal(nodes.metrics.hidden,false);
   assert.doesNotMatch(html,/StromVKG|Annex 4|id="week"/i);
   assert.equal(plots.powerPlot.data.labels.length,12);
   assert.equal(nodes.hoursOn.textContent,'8,759.5 h');
@@ -175,4 +196,40 @@ test('no free battery refill for the 400 GW / 4 TWh example',()=>{
   const r=engine.yearStats(Array(35040).fill(period(10,10)),{...defaults,power:400,capacity:4000});
   assert.equal(r.hours(),8760);
   assert.equal(r.energy,87600);
+});
+
+test('grid charging cuts peak with positive load in every interval, including across year end',()=>{
+  const r=engine.peakDispatch([60,20],20,5,1);
+  assert.ok(Math.abs(r.peak-40)<1e-7);
+  assert.ok(Math.abs(r.factor-100)<1e-7);
+  assert.deepEqual([...r.soc],[5,0,5]);
+  assert.deepEqual([...r.net],[40,40]);
+  assert.equal(engine.peakDispatch([10,10],400,4000,.92).reduction,0);
+  assert.equal(engine.peakDispatch([-10,-5],5,5,.9).factor,0);
+  assert.equal(engine.peakDispatch([60,20],0,5,.9).factor,null);
+  assert.equal(engine.peakDispatch([60,20],20,0,.9).factor,0);
+});
+test('cyclic energy balance, minimum discharge, losses, power and inventory limits',()=>{
+  for(const [p,c,e] of [[400,4000,.92],[2,8,.7],[50,3,1],[25,45,.85]]){
+    const load=Array.from({length:35040},(_,i)=>22+27*Math.cos(i/17)+15*Math.sin(i/610));
+    const r=engine.peakDispatch(load,p,c,e);
+    let charged=0,delivered=0;
+    for(let i=0;i<load.length;i++){
+      const delta=r.net[i]-load[i];
+      charged+=Math.max(0,delta)/4;
+      delivered+=Math.max(0,-delta)/4;
+      assert.ok(Math.abs(delta)<=p+1e-7);
+      assert.ok(r.soc[i]>=0&&r.soc[i]<=c);
+      assert.ok(Math.abs(Math.max(0,-delta)-Math.max(0,load[i]-r.peak))<1e-7);
+    }
+    assert.ok(Math.abs(r.soc[0]-r.soc.at(-1))<1e-7);
+    assert.ok(Math.abs(charged*e-delivered)<1e-6);
+    assert.ok(r.factor>=0&&r.factor<=100+1e-6);
+  }
+});
+test('band boundaries count strict exceedance and partial utilisation separately',()=>{
+  const bands=engine.capacityBands([[-2,0,10,15,20]]);
+  assert.equal(bands.length,2);
+  assert.deepEqual(bands[0].values[0],{hours:.75,fullHours:.75});
+  assert.deepEqual(bands[1].values[0],{hours:.5,fullHours:.375});
 });
