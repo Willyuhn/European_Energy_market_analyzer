@@ -5,6 +5,27 @@ const path = require("node:path");
 
 const {execFile} = require("node:child_process");
 const weeks = ["2025-01-13","2025-04-14","2025-07-14","2025-10-20"];
+const {fleet,decode,dispatch} = require("./public/storage.js");
+const previous = week=>new Date(Date.parse(week)-7*86400000).toISOString().slice(0,10);
+
+async function checkWeek(week, current, prior){
+  const annual=await pilot("capacity");
+  const history=decode(prior), rows=decode(current);
+  if([...history,...rows].some(r=>r.missing))return console.warn("DE-LU pilot: incomplete dispatch inputs",week);
+  for(const year of [2025,2026]){
+    const cfg={power:200,capacity:2000,eff:92,solar:0,wind:0,base:fleet(annual[year]),historical:fleet(annual[2025])};
+    if(!cfg.base||!cfg.historical)continue;
+    const r=dispatch(rows,cfg,history);
+    const full=dispatch(rows,cfg,[],true);
+    const round=n=>+n.toFixed(2);
+    console.log("DE-LU pilot 200 GW",week,year,JSON.stringify({
+      start:round(r.start),surplus:round(r.surplus),out:round(r.discharged),left:round(r.left),
+      fullLeft:round(full.left),peak:round(Math.max(...rows.map(x=>x.fossil))),
+      holes:rows.filter(r=>r.gap==null).length,historyHoles:history.filter(r=>r.gap==null).length
+    }));
+  }
+}
+
 const cache = new Map();
 function pilot(week) {
   if (!cache.has(week)) {
@@ -66,6 +87,9 @@ function createPreview(request = fetch) {
       if (url.pathname === "/250509_PGB9975_1.jpg") {
         return res.writeHead(302, {Location:"https://www.enerlyzer.org/250509_PGB9975_1.jpg"}).end();
       }
+      if (url.pathname === "/storage.js") {
+        return res.writeHead(200, {"Content-Type":"text/javascript; charset=utf-8"}).end(fs.readFileSync(path.join(__dirname,"public/storage.js")));
+      }
       if (url.pathname === "/residual") {
         return res.writeHead(200, {"Content-Type":"text/html; charset=utf-8"}).end(lab);
       }
@@ -75,7 +99,7 @@ function createPreview(request = fetch) {
       if (url.pathname === "/api/residual") {
         const week = url.searchParams.get("week");
         if (!weeks.includes(week)) return res.writeHead(400).end();
-        const data = await pilot(week);
+        const data = await pilot(url.searchParams.get("prior")==="1" ? previous(week) : week);
         return res.writeHead(data.error ? 503 : 200, {"Content-Type":"application/json"}).end(JSON.stringify(data));
       }
       const fields = routes.get(url.pathname);
@@ -102,10 +126,12 @@ function createPreview(request = fetch) {
 if (!process.env.NODE_TEST_CONTEXT) {
   createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0", async () => {
     pilot("capacity");
-    // At most four fixed historical weeks. The importer reuses persisted SQLite rows.
+    // One cached lead-in for each of the four pilot weeks.
     for (const week of weeks) {
       const row = await pilot(week);
-      if (row.error) break;
+      if (row.error) continue;
+      const prior=await pilot(previous(week));
+      if(!prior.error)await checkWeek(week,row,prior);
     }
   });
 }
