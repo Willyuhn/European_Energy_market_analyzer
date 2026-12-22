@@ -3,6 +3,31 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const {execFile} = require("node:child_process");
+const weeks = ["2025-01-13","2025-04-14","2025-07-14","2025-10-20"];
+const cache = new Map();
+function pilot(week) {
+  if (!cache.has(week)) {
+    const result = new Promise(resolve => {
+      execFile("python3", [path.join(__dirname, "residual.py"), week],
+        {timeout: 45000, maxBuffer: 2000000, env:{HOME:process.env.HOME, PATH:process.env.PATH}},
+        (err, output) => {
+          let data;
+          try { data = JSON.parse(output); } catch { data = {error:"Importer unavailable"}; }
+          if (err || !data.series) {
+            console.warn("DE-LU pilot", week, err?.code || data.error, data.status);
+            setTimeout(() => cache.delete(week), 900000).unref();
+            return resolve({error:"ENTSO-E data unavailable for this week"});
+          }
+          console.log("DE-LU pilot", week, Object.keys(data.series).join(","), data.series.load.length);
+          resolve(data);
+        });
+    });
+    cache.set(week,result);
+  }
+  return cache.get(week);
+}
+
 const routes = new Map([
   ["/api/summary/years", []],
   ["/api/summary/yearly", ["year"]],
@@ -31,6 +56,12 @@ function createPreview(request = fetch) {
       if (url.pathname === "/250509_PGB9975_1.jpg") {
         return res.writeHead(302, {Location:"https://www.enerlyzer.org/250509_PGB9975_1.jpg"}).end();
       }
+      if (url.pathname === "/api/residual") {
+        const week = url.searchParams.get("week");
+        if (!weeks.includes(week)) return res.writeHead(400).end();
+        const data = await pilot(week);
+        return res.writeHead(data.error ? 503 : 200, {"Content-Type":"application/json"}).end(JSON.stringify(data));
+      }
       const fields = routes.get(url.pathname);
       if (!fields) return res.writeHead(404).end();
       const target = new URL("https://www.enerlyzer.org");
@@ -52,5 +83,7 @@ function createPreview(request = fetch) {
 }
 
 // Hostinger loads the entry point via require(). Only the Node test runner skips binding.
-if (!process.env.NODE_TEST_CONTEXT) createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0");
+if (!process.env.NODE_TEST_CONTEXT) {
+  createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0", () => pilot(weeks[0]));
+}
 module.exports = createPreview;
