@@ -643,19 +643,19 @@
           if(pending){$("gapCoverage").textContent="Preparing 2025…";setTimeout(loadGapOverview,30000);return}
           if(year!==2025||rows?.length!==35040||!Number.isFinite(start))throw Error();
           const calendar=new Intl.DateTimeFormat("en-GB",{month:"numeric",timeZone:"Europe/Berlin"});
-          const totals=Array(13).fill(0), missing=Array(13).fill(0);
+          const totals=Array(13).fill(0);
           let month;
           rows.forEach(([load,solar,wind,,fossil],i)=>{
             if(i%4===0)month=Number(calendar.format((start+900*i)*1000));
-            if(![load,solar,wind,fossil].every(Number.isFinite)){missing[month]++;return}
+            if(![load,solar,wind,fossil].every(Number.isFinite))return;
             totals[month]+=Math.max(0,load-solar-wind)/4000;
           });
           const max=Math.max(1,...totals);
           for(let m=1;m<=12;m++){
-            $("gapValue"+m).textContent=totals[m].toLocaleString("en-GB",{maximumFractionDigits:0})+(missing[m]?"*":"");
+            $("gapValue"+m).textContent=totals[m].toLocaleString("en-GB",{maximumFractionDigits:0});
             $("gapBar"+m).style.width=(100*totals[m]/max)+"%";
           }
-          $("gapCoverage").textContent=missing.some(Boolean)?"* Missing intervals excluded":"";
+          $("gapCoverage").textContent="";
         }catch{$("gapCoverage").textContent="2025 observations unavailable"}
       }
 
