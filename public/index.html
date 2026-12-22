@@ -352,7 +352,7 @@
       const errBox = $("error");
 
       const charts = [];
-      let currentZone = "all", currentMonth = "all", currentYear = null, currentLabels = [];
+      let currentZone = "all", currentMonth = "all", currentYear = null;
       let dayChart = null;
 
       function showError(msg){ errBox.style.display = "block"; errBox.innerHTML = msg; }
@@ -516,7 +516,19 @@
       }
 
       /* ---------- dashboard update ---------- */
+      // Rank each chart independently, keeping labels and values on the same row.
+      function renderZoneCharts(rows){
+        const metrics = ["neg_hours", "avg_market_price", "capture_price",
+                         "capture_price_floor0", "capture_rate", "solar_at_neg_price_pct"];
+        metrics.forEach((key, i) => {
+          const ranked = [...rows].sort((a,b) => (b[key] ?? 0) - (a[key] ?? 0));
+          upsertChart(i, ranked.map(row => zoneName(row.country)), ranked.map(row => row[key]));
+        });
+      }
+
+      let updateId = 0;
       async function update(){
+        const requestId = ++updateId;
         clearError();
         const zone = $("zone").value;
         const month = $("month").value;
@@ -530,6 +542,7 @@
             fetchJson(`/api/summary/monthly?year=${encodeURIComponent(year)}`)
           ]);
 
+          if(requestId !== updateId) return;
           const yearlyData = yearly.data || [];
           const monthlyData = monthly.data || [];
 
@@ -539,14 +552,8 @@
 
           if(zone==="all" && month==="all"){
             stats = aggregateAllYearly(yearlyData);
-            const sorted = [...yearlyData].sort((a,b)=> (b.neg_hours||0)-(a.neg_hours||0));
-            labels = sorted.map(x=> zoneName(x.country));
-            series[0] = sorted.map(x=> x.neg_hours);
-            series[1] = [...yearlyData].sort((a,b)=> (b.avg_market_price||0)-(a.avg_market_price||0)).map(x=> x.avg_market_price);
-            series[2] = [...yearlyData].sort((a,b)=> (b.capture_price||0)-(a.capture_price||0)).map(x=> x.capture_price);
-            series[3] = [...yearlyData].sort((a,b)=> (b.capture_price_floor0||0)-(a.capture_price_floor0||0)).map(x=> x.capture_price_floor0);
-            series[4] = [...yearlyData].sort((a,b)=> (b.capture_rate||0)-(a.capture_rate||0)).map(x=> x.capture_rate);
-            series[5] = [...yearlyData].sort((a,b)=> (b.solar_at_neg_price_pct||0)-(a.solar_at_neg_price_pct||0)).map(x=> x.solar_at_neg_price_pct);
+            setStats(stats);
+            return renderZoneCharts(yearlyData);
           } else if(zone!=="all" && month==="all"){
             const yd = yearlyData.find(x=> x.country===zone);
             stats = yd || {neg_hours:0,avg_market_price:0,capture_price:0,capture_price_floor0:0,capture_rate:0,solar_at_neg_price_pct:0};
@@ -570,17 +577,12 @@
               capture_rate: md.reduce((s,x)=> s+(x.capture_rate||0),0)/n,
               solar_at_neg_price_pct: md.reduce((s,x)=> s+(x.solar_at_neg_price_pct||0),0)/n
             };
-            const sorted = [...md].sort((a,b)=> (b.neg_hours||0)-(a.neg_hours||0));
-            labels = sorted.map(x=> zoneName(x.country));
-            series[0]=sorted.map(x=> x.neg_hours);
-            series[1]=[...md].sort((a,b)=> (b.avg_market_price||0)-(a.avg_market_price||0)).map(x=> x.avg_market_price);
-            series[2]=[...md].sort((a,b)=> (b.capture_price||0)-(a.capture_price||0)).map(x=> x.capture_price);
-            series[3]=[...md].sort((a,b)=> (b.capture_price_floor0||0)-(a.capture_price_floor0||0)).map(x=> x.capture_price_floor0);
-            series[4]=[...md].sort((a,b)=> (b.capture_rate||0)-(a.capture_rate||0)).map(x=> x.capture_rate);
-            series[5]=[...md].sort((a,b)=> (b.solar_at_neg_price_pct||0)-(a.solar_at_neg_price_pct||0)).map(x=> x.solar_at_neg_price_pct);
+            setStats(stats);
+            return renderZoneCharts(md);
           } else {
             // daily mode (zone + month) — bars represent days, clickable for the day view
             const daily = await fetchJson(`/api/summary/daily?country=${encodeURIComponent(zone)}&month=${encodeURIComponent(month)}&year=${encodeURIComponent(year)}`);
+            if(requestId !== updateId) return;
             const dd = daily.data || [];
             // Top overview must show the volume-weighted monthly value from summary_monthly
             // (same source as the month bar in the full-year view), NOT the equal-weight
@@ -599,10 +601,10 @@
             series[5]=labels.map((_,i)=> byDay[i+1]?.solar_at_neg_price_pct ?? null);
           }
 
-          currentLabels = labels;
           setStats(stats);
           for(let i=0;i<6;i++) upsertChart(i, labels, series[i]);
         } catch(e){
+          if(requestId !== updateId) return;
           showError("<strong>Data error:</strong> " + String(e.message || e));
         }
       }
