@@ -1,19 +1,3 @@
-// One national aggregate per UTC quarter-hour. Missing records stay unknown.
-function parseCurtailment(text){
-  const [header,...lines]=text.trim().split(/\r?\n/);
-  if(header!=='utc,curtailed_mw'||!lines.length)throw Error('Use utc,curtailed_mw as the header.');
-  const values=new Map();
-  for(const line of lines){
-    const [stamp,mw,...extra]=line.trim().split(',');
-    const time=Date.parse(stamp);
-    if(extra.length||!/^\d{4}-\d\d-\d\dT\d\d:(00|15|30|45):00Z$/.test(stamp)||
-       !Number.isFinite(time)||new Date(time).toISOString()!==stamp.replace('Z','.000Z')||
-       !/^\d+(\.\d+)?$/.test(mw)||!Number.isFinite(+mw)||values.has(time))
-      throw Error('Check UTC intervals, non-negative MW and duplicate timestamps.');
-    values.set(time,Number(mw)/1000);
-  }
-  return values;
-}
 function fleet(record) {
   if(!(record?.B16>0 && record.B18>0 && record.B19>0))return null;
   return {solar:record.B16/1000,wind:(record.B18+record.B19)/1000,
@@ -23,23 +7,14 @@ function simulate(rows, cfg, startGWh=0) {
   const solarScale=(cfg.base.solar+cfg.solar)/cfg.historical.solar-1;
   const windScale=(cfg.base.wind+cfg.wind)/cfg.historical.wind-1;
   let soc=Math.min(cfg.capacity,Math.max(0,startGWh));
-  const result={start:soc,curtailed:0,recovered:0,surplus:0,base:0,direct:0,discharged:0,charged:0,left:0,peak:0,positive:0,trace:[]};
+  const result={start:soc,surplus:0,base:0,direct:0,discharged:0,charged:0,left:0,peak:0,positive:0,trace:[]};
   for(const r of rows){
     const extra=solarScale*r.solar+windScale*r.wind;
     const direct=r.gap==null ? 0 : Math.min(r.fossil,extra,Math.max(0,r.gap));
     const remaining=r.fossil-direct;
     const surplus=r.gap==null ? 0 : Math.max(0,extra-r.gap);
-    // Already dispatched renewable surplus takes priority. Curtailment is
-    // additional generation behind a constraint and never serves load directly.
-    const potential=cfg.curtailment?.get(r.t)??0;
-    const available=potential*(cfg.access??0)/100;
-    const limit=Math.min(cfg.power,(cfg.capacity-soc)*4/(cfg.eff/100));
-    const fromGrid=Math.min(limit,surplus);
-    const recovered=Math.min(limit-fromGrid,available);
-    const charge=fromGrid+recovered;
-    result.curtailed+=potential/4;
-    result.recovered+=recovered/4;
-    const discharge=surplus>0 || recovered>0 ? 0 : Math.min(cfg.power,remaining,soc*4);
+    const charge=Math.min(cfg.power,surplus,(cfg.capacity-soc)*4/(cfg.eff/100));
+    const discharge=surplus>0 ? 0 : Math.min(cfg.power,remaining,soc*4);
     soc=Math.max(0,Math.min(cfg.capacity,soc+(charge*cfg.eff/100-discharge)/4));
     result.surplus+=surplus/4;
     result.base+=r.fossil/4;
@@ -49,7 +24,7 @@ function simulate(rows, cfg, startGWh=0) {
     result.left+=(remaining-discharge)/4;
     result.peak=Math.max(result.peak,remaining-discharge);
     result.positive+=Math.max(0,r.gap??0)/4;
-    result.trace.push({fossil:r.fossil,residual:r.residual,gap:r.gap,soc,after:remaining-discharge,shift:fromGrid-discharge,recovered,extra});
+    result.trace.push({fossil:r.fossil,residual:r.residual,gap:r.gap,soc,after:remaining-discharge,shift:charge-discharge,extra});
   }
   return result;
 }
@@ -78,4 +53,4 @@ function dispatch(rows,cfg,history=[],reserve=false){
   const carry = reserve ? cfg.capacity : simulate(history,cfg).trace.at(-1)?.soc ?? 0;
   return simulate(rows,cfg,carry);
 }
-if(typeof module!=="undefined") module.exports={parseCurtailment,fleet,simulate,decode,sample,dispatch};
+if(typeof module!=="undefined") module.exports={fleet,simulate,decode,sample,dispatch};
