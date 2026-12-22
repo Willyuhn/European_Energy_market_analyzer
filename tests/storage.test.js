@@ -46,3 +46,48 @@ test('storage stays bounded under a range of scenarios',()=>{
     assert.ok(Math.abs(initial*capacity/100+r.charged*.9-r.discharged-r.trace.at(-1).soc)<1e-8);
   }
 });
+
+test('dashboard renders, updates controls and switches from a week to a single day',async()=>{
+  const nodes={}, plots={};
+  function insert(text){
+    for(const [,tag,id,attrs] of text.matchAll(/<(\w+)[^>]* id="([^"]+)"([^>]*)>/g)){
+      assert.ok(!nodes[id], 'duplicate id '+id);
+      nodes[id]={id,tag,insertAdjacentHTML:(_,html)=>insert(html),add(){},
+        value:attrs.match(/value="([^"]+)"/)?.[1],selectedOptions:[{textContent:"Fossil generation"}]};
+    }
+  }
+  insert(html.split('<script>')[0]);
+  nodes.week.value='2025-01-13';
+  nodes.metric.value='fossil';
+  const context={
+    document:{getElementById:id=>nodes[id]},Option:class {},
+    Chart:class {
+      constructor(node,config){assert.equal(node.tag,'canvas'); plots[node.id]=this;this.data=config.data}
+      update(){}
+    },
+    fetch:async()=>({ok:true,json:async()=>({start:Date.UTC(2025,0,12,23)/1000,
+      series:{load:Array(672).fill(50000),B04:Array(672).fill(10000)}})})
+  };
+  await require('node:vm').runInNewContext(js,context);
+  assert.match(nodes.status.textContent,/168 hours/);
+  assert.equal(plots.powerPlot.data.labels.length,672);
+  nodes.day.value=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',weekday:'short',day:'2-digit',month:'short'}).format(Date.UTC(2025,0,13));
+  nodes.day.onchange();
+  assert.equal(plots.energy.data.labels.length,96);
+  nodes.initial.value='100';
+  nodes.initial.oninput();
+  assert.equal(plots.energy.data.datasets[0].data[0],77.5);
+  nodes.reset.onclick();
+  assert.equal(plots.energy.data.datasets[0].data[0],0);
+  nodes.week.value='demo';
+  await nodes.week.onchange();
+  assert.match(nodes.status.textContent,/Synthetic/);
+});
+
+test('incomplete reservoir generation does not invent charge or erase fossil output',()=>{
+  const rows=decode({start:0,series:{load:[5000],B04:[1000],B16:[12000],B12:[null]}});
+  const result=simulate(rows,{...defaults,solar:100});
+  assert.equal(rows[0].gap,null);
+  assert.equal(result.base,.25);
+  assert.equal(result.direct+result.charged,0);
+});
