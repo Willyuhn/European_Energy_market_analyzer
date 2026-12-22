@@ -139,3 +139,15 @@ test('200 GW cannot supply a deficit without energy',()=>{
   assert.equal(dispatch(week,cfg,week).discharged,0);
   assert.equal(dispatch(week,cfg,week,true).discharged,2000);
 });
+
+test('peak shaving needs recharge and respects power, capacity and losses',()=>{
+  const peak=engine.backupPeak;
+  const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6);
+  close(peak([10,10],200,2000,.92),10);
+  close(peak([0,10],10,10,1),5);
+  close(peak([10,0],10,10,1),5);
+  close(peak([10,0],10,10,.92),10/1.92);
+  close(peak([10,0],2,10,1),8);
+  close(peak([10,0],10,.25,1),9);
+  close(peak([10,0],10,0,1),10);
+});
