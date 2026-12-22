@@ -1,0 +1,123 @@
+"""DE-LU pilot. Standard library only, independent of production ETL and MySQL."""
+import datetime as dt
+import json
+import math
+import os
+import re
+import sqlite3
+import sys
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ZONE = "10Y1001A1001A82H"
+WEEKS = ["2025-01-13", "2025-04-14", "2025-07-14", "2025-10-20"]
+BERLIN = ZoneInfo("Europe/Berlin")
+
+
+def bounds(week):
+    start = dt.datetime.fromisoformat(week).replace(tzinfo=BERLIN)
+    return tuple(int((start + dt.timedelta(days=d)).timestamp()) for d in (0, 7))
+
+
+def token():
+    # Do not source the ETL file or propagate any of its settings.
+    pattern = re.compile(r'^\s*(?:export\s+)?(?:ENTSO_?E|TP)_?(?:API_?)?(?:SECURITY_?)?(?:TOKEN|KEY)\s*=\s*["\x27]?([A-Za-z0-9._-]{12,})', re.I)
+    with (Path.home() / "enerlyzer-etl" / ".env").open() as config:
+        for line in config:
+            match = pattern.match(line)
+            if match:
+                return match[1]
+    raise ValueError("configuration")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def download(kind, start, end, key):
+    stamp = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y%m%d%H%M")
+    domain = "in_Domain" if kind == "A75" else "outBiddingZone_Domain"
+    params = {"documentType": kind, "processType": "A16", domain: ZONE,
+              "periodStart": stamp(start), "periodEnd": stamp(end), "securityToken": key}
+    url = "https://web-api.tp.entsoe.eu/api?" + urllib.parse.urlencode(params)
+    with urllib.request.build_opener(NoRedirect()).open(url, timeout=15) as response:
+        return response.read(12_000_000)
+
+
+def stamp(s):
+    return int(dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp())
+
+
+def parse(xml, kind, start, end):
+    root = ET.fromstring(xml)
+    for tag in root.iter():
+        tag.tag = tag.tag.split("}")[-1]
+    series = {}
+    for ts in root.findall(".//TimeSeries"):
+        direction = "in" if kind == "A75" else "out"
+        area = ts.findtext(direction + "BiddingZone_Domain.mRID")
+        if area != ZONE:  # excludes storage consumption
+            continue
+        code = ts.findtext("MktPSRType/psrType") if kind == "A75" else "load"
+        if not code or ts.findtext("quantity_Measure_Unit.name") != "MAW":
+            raise ValueError("unit")
+        curve = ts.findtext("curveType", "A01")
+        if curve not in ("A01", "A03"):
+            raise ValueError("curve")
+        points = series.setdefault(code, {})
+        for period in ts.findall("Period"):
+            left = stamp(period.findtext("timeInterval/start"))
+            right = stamp(period.findtext("timeInterval/end"))
+            step = {"PT15M":900, "PT30M":1800, "PT60M":3600, "PT1H":3600}[period.findtext("resolution")]
+            raw = sorted((left + (int(p.findtext("position"))-1)*step, float(p.findtext("quantity")))
+                         for p in period.findall("Point"))
+            for i, (t, value) in enumerate(raw):
+                if not left <= t < right or not math.isfinite(value) or value < 0:
+                    raise ValueError("point")
+                stop = (raw[i+1][0] if i+1 < len(raw) else right) if curve == "A03" else t+step
+                for slot in range(max(t, start), min(stop, end), 900):
+                    if points.setdefault(slot, value) != value:
+                        raise ValueError("conflicting intervals")
+    return series
+
+
+def combine(generation, load, start, end):
+    series = {**generation, **load}
+    required = {"load","B01","B02","B04","B05","B11","B16","B18","B19"}
+    if not required.issubset(series):
+        raise ValueError("coverage")
+    # Keep every reported generation type. A missing interval is never a measured zero.
+    return {code:[values.get(t) for t in range(start,end,900)] for code,values in series.items()}
+
+
+def get(week):
+    if week not in WEEKS:
+        raise ValueError("week")
+    start, end = bounds(week)
+    folder = Path.home() / ".enerlyzer-preview"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    with sqlite3.connect(folder / "pilot.sqlite", timeout=35) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS weeks (day TEXT PRIMARY KEY, payload TEXT)")
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT payload FROM weeks WHERE day=?", (week,)).fetchone()
+        if row:
+            return row[0]
+        key = token()
+        data = [parse(download(k,start,end,key), k,start,end) for k in ("A75","A65")]
+        payload = json.dumps(dict(start=start, series=combine(*data,start,end)), separators=(",",":"))
+        db.execute("INSERT INTO weeks VALUES (?,?)", (week,payload))
+        return payload
+
+
+if __name__ == "__main__":
+    try:
+        print(get(sys.argv[1]))
+    except Exception as exc:
+        # Never log exception bodies, URLs or credentials.
+        label = str(exc) if type(exc) is ValueError and str(exc) in (
+            "configuration","coverage","unit","point","curve","conflicting intervals") else type(exc).__name__
+        print(json.dumps({"error": label, "status": getattr(exc, "code", None)}))
