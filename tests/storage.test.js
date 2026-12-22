@@ -82,6 +82,13 @@ test('dashboard renders, updates controls and switches from a week to a single d
   assert.equal(nodes.week.value,'2025-04-14');
   assert.equal(nodes.metric.value,'residual');
   assert.match(nodes.limit.textContent,/empty/);
+  nodes.deMode.value='event';
+  nodes.deMode.onchange();
+  assert.match(nodes.recovery.textContent,/20 GWh captured/);
+  assert.match(nodes.comparison.textContent,/Illustrative DE event/);
+  nodes.deMode.value='off';
+  nodes.deMode.onchange();
+  assert.equal(nodes.recovery.textContent,'');
   nodes.solar.value='5'; nodes.solar.oninput();
   nodes.solar.value='10'; nodes.solar.oninput();
   assert.equal(pending.length,1);
@@ -138,4 +145,35 @@ test('200 GW cannot supply a deficit without energy',()=>{
   const cfg={...defaults,power:200,capacity:2000};
   assert.equal(dispatch(week,cfg,week).discharged,0);
   assert.equal(dispatch(week,cfg,week,true).discharged,2000);
+});
+
+test('German curtailment can charge during deficit without increasing grid demand',()=>{
+  const rows=Array.from({length:24},(_,t)=>({...period(40,30),t}));
+  const cfg={...defaults,eff:92,power:200,capacity:2000,access:100,
+    curtailment:new Map(rows.slice(0,16).map(row=>[row.t,5]))};
+  const r=dispatch(rows,cfg);
+  assert.equal(r.surplus,0);
+  assert.equal(r.recovered,20);
+  assert.equal(r.trace[0].shift,0);
+  assert.equal(r.trace[0].after,30);
+  assert.ok(Math.abs(r.discharged-18.4)<1e-8);
+  assert.ok(Math.abs(r.left-(r.base-18.4))<1e-8);
+  assert.equal(dispatch(rows,{...cfg,access:50}).recovered,10);
+  assert.equal(dispatch(rows,{...cfg,access:0}).recovered,0);
+  assert.ok(Math.abs(dispatch(rows.slice(16),cfg,rows.slice(0,16)).left-(r.left-120))<1e-8);
+});
+test('grid surplus uses shared charge power and space first',()=>{
+  const cfg={...defaults,access:100,curtailment:new Map([[0,15]])};
+  const rows=[{...period(-16,0),t:0}];
+  const r=dispatch(rows,cfg);
+  assert.equal(r.recovered,1);
+  assert.equal(r.charged,5);
+  assert.equal(r.trace[0].shift,16);
+  assert.equal(dispatch(rows,cfg,[],true).recovered,0);
+});
+test('UTC curtailment CSV separates the two autumn hours and rejects invalid observations',()=>{
+  const csv='utc,curtailed_mw\n2025-10-26T00:15:00Z,1000\n2025-10-26T01:15:00Z,2000';
+  assert.deepEqual([...engine.parseCurtailment(csv).values()],[1,2]);
+  for(const input of [csv.replace('01:15','00:15'),csv.replace('01:15','01:16'),csv.replace('2000','-1')])
+    assert.throws(()=>engine.parseCurtailment(input));
 });
