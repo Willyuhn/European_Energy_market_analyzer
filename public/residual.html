@@ -41,7 +41,7 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <p id="status" role="status">Loading ENTSO-E…</p>
 <div id="results" hidden>
 <article id="metrics" aria-live="polite">
-<div><small>Fossil remaining</small><strong id="remaining"></strong></div>
+<div><small>Fossil remaining · model estimate</small><strong id="remaining"></strong></div>
 <p id="comparison"></p></article>
 <div class="layout"><aside class="box"><div class="line"><h2>Extra battery</h2><button id="reset">Reset</button></div>
 <div class="controls" id="battery"></div>
@@ -67,6 +67,10 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <div class="line"><h2>Stored energy · GWh</h2><small id="cycles"></small></div>
 <div class="plot short"><canvas id="energy"></canvas></div>
 <p class="note" id="summary"></p></section></div>
+<details id="peakCheck" class="box" style="margin-bottom:14px"><summary>Peak reduction in GW · separate dispatch comparison</summary>
+<p id="peakResult"></p>
+<p>Same demand and wind/solar scenario in all three cases. Residual load is demand minus wind and solar. The first battery strategy only charges from renewable surplus and targets fossil generation. The second minimises the highest residual demand using spare supply in lower-load hours, including dispatchable generation or imports.</p>
+<p>The peak calculation repeats the selected period with equal starting and ending charge and perfect foresight. It uses the same battery power, usable energy and efficiency, independently of the reserve setting. This is a technical potential for this period. It does not measure annual firm capacity or fossil energy savings.</p></details>
 <details class="box"><summary>Data coverage, definitions &amp; assumptions</summary>
 <p id="breakdown"></p><p id="historyNote"></p><p id="coverage"></p>
 <p>Installed net power comes from ENTSO-E A68 (14.1.A), an annual reference, not a live register. Solar is B16. Combined wind keeps the 2025 onshore/offshore output mix. Each profile is scaled by (selected annual capacity + additional GW) / 2025 capacity. Selecting 2026 therefore already changes the historical profile at zero additions. B25 is storage power, with no battery-only energy or state of charge inferred. Existing storage is implicit in the observed system.</p>
@@ -129,6 +133,7 @@ function renderRating(){
 }
 el('automatic').onchange=el('rating').oninput=renderRating;
 el('mode').onchange=()=>render();
+el('peakCheck').ontoggle=()=>{if(el('peakCheck').open)render()};
 function render(){
   const cfg={};
   for(const [id,,unit] of options){cfg[id]=+el(id).value;el(id+'Val').value=cfg[id]+' '+unit}
@@ -165,11 +170,18 @@ function render(){
   renderRating();
   el('duration').textContent=cfg.power?fmt(duration)+' h at rated power':'No discharge power';
   el('remaining').textContent=fmt(r.left)+' GWh';
-  el('comparison').textContent=fmt(r.base)+' GWh recorded · '+fmt(r.base-r.left)+' GWh replaced'+(r.base?' ('+fmt(100*(r.base-r.left)/r.base)+'%)':'');
+  el('comparison').textContent=fmt(r.base)+' GWh recorded · '+fmt(r.base-r.left)+' GWh potentially displaced'+(r.base?' ('+fmt(100*(r.base-r.left)/r.base)+'%)':'');
   if(reserve)el('comparison').textContent+=' · Full reserve assumed';
 
   const labels=rows.map(d=>d.label);
   const trace=r.trace;
+  if(el('peakCheck').open){
+    const net=trace.map(x=>x.residual-x.extra);
+    const basePeak=Math.max(0,...net);
+    const observedPeak=Math.max(0,...trace.map((x,i)=>net[i]+x.shift));
+    const minimum=backupPeak(net,cfg.power,cfg.capacity,cfg.eff/100);
+    el('peakResult').textContent='No extra battery: '+fmt(basePeak)+' GW · Dashboard dispatch: '+fmt(observedPeak)+' GW · Peak-optimised dispatch: '+fmt(minimum)+' GW (reduction of '+fmt(basePeak-minimum)+' GW vs no extra battery).';
+  }
   const before=trace.map(x=>x[metric]);
   const after=trace.map(x=>metric==='fossil'?x.after:x[metric]==null?null:x[metric]-x.extra+x.shift);
   const energy=values=>values.reduce((sum,v)=>sum+Math.max(0,v)/4,0);
@@ -186,7 +198,7 @@ function render(){
   chart('energy',labels,[['Stored energy',trace.map(x=>x.soc),'#8fafff',true]]);
   el('cycles').textContent=fmt(r.start)+' GWh at start · '+fmt(trace.at(-1).soc)+' GWh at end';
   el('summary').textContent='Renewable surplus: '+fmt(r.surplus)+' GWh · Charged: '+fmt(r.charged)+' GWh · Delivered: '+fmt(r.discharged)+' GWh';
-  el('breakdown').textContent=fmt(r.base)+' GWh recorded fossil generation − '+fmt(r.direct)+' GWh replaced directly by wind and solar − '+fmt(r.discharged)+' GWh supplied by the extra battery = '+fmt(r.left)+' GWh remaining (rounded).';
+  el('breakdown').textContent=fmt(r.base)+' GWh recorded fossil generation − '+fmt(r.direct)+' GWh potentially displaced directly by wind and solar − '+fmt(r.discharged)+' GWh supplied by the extra battery = '+fmt(r.left)+' GWh remaining (rounded).';
   el('historyNote').textContent=reserve?'Full reserve: additional stored energy is assumed at the start.':demo?'Synthetic example starts empty.':lead.length?'The model starts empty seven days before the pilot week. Each day inherits the preceding intervals.':'Prior data unavailable. The pilot week starts empty.';
   if(!lead.length&&!demo&&!reserve)el('cycles').textContent+=' · No prior week available';
   el('coverage').textContent=demo?'Generated example only.':((gaps.length?gaps.length+' intervals with incomplete renewable data ('+[...new Set(gaps.flatMap(x=>x.holes))].join(', ')+'). ':'')+'Reported series: '+codes+'. Categories not reported for the entire week are omitted.');
