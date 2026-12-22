@@ -83,9 +83,10 @@
       .gapCard a{text-decoration:none;display:block;border-radius:6px}
       .gapCard a:hover,.gapCard a:focus-visible{background:#203044;color:var(--cyan)}
       .gapCard .open:after{content:"";position:absolute;inset:0}
-      .gapCard .week,.gapCard a:first-child{position:relative;z-index:1}
-      .gapCard .week{display:grid;grid-template-columns:1fr auto;gap:4px;padding:4px;font-size:13px;font-variant-numeric:tabular-nums}
-      .gapCard .week i{grid-column:1/-1;background:var(--orange);height:7px;border-radius:4px;width:0}
+      .gapCard .period,.gapCard a:first-child{position:relative;z-index:1}
+      .gapCard .period{display:grid;grid-template-columns:1fr auto;gap:4px;padding:4px;font-size:13px;font-variant-numeric:tabular-nums}
+      .gapCard .period i{grid-column:1/-1;background:var(--orange);height:7px;border-radius:4px;width:0}
+      .gapMonths{display:grid;grid-template-columns:repeat(2,1fr);column-gap:13px}
       .gapCard .open{color:var(--cyan);font-size:13px;padding:4px}
     </style>
   </head>
@@ -198,12 +199,23 @@
           <div class="chart"><div class="ct">Avg market price (€/MWh)</div><div class="canvasWrap"><canvas id="c2"></canvas></div></div>
           <div class="chart"><div class="ct">Capture price (€/MWh)</div><div class="canvasWrap"><canvas id="c3"></canvas></div></div>
           <div class="chart gapCard">
-            <a href="/residual?metric=residual"><b>Residual load gap · GWh</b><div class="ct">DE-LU · 2025 pilot weeks · fixed comparison<br>Positive load after wind and solar</div></a>
-            <a class="week" href="/residual?metric=residual&amp;week=2025-01-13"><span>13–19 Jan</span><b id="gapValue0">…</b><i id="gapBar0"></i></a>
-            <a class="week" href="/residual?metric=residual&amp;week=2025-04-14"><span>14–20 Apr</span><b id="gapValue1">…</b><i id="gapBar1"></i></a>
-            <a class="week" href="/residual?metric=residual&amp;week=2025-07-14"><span>14–20 Jul</span><b id="gapValue2">…</b><i id="gapBar2"></i></a>
-            <a class="week" href="/residual?metric=residual&amp;week=2025-10-20"><span>20–26 Oct</span><b id="gapValue3">…</b><i id="gapBar3"></i></a>
-            <a class="open" href="/residual?metric=residual">Select a week to explore load &amp; storage ↗</a>
+            <a href="/residual?metric=residual"><b>Residual load gap · GWh</b><div class="ct">DE-LU · 2025 only · Positive load after wind and solar</div></a>
+            <div class="gapMonths">
+              <a class="period" href="/residual?metric=residual&amp;month=1"><span>Jan</span><b id="gapValue1">…</b><i id="gapBar1"></i></a>
+              <a class="period" href="/residual?metric=residual&amp;month=2"><span>Feb</span><b id="gapValue2">…</b><i id="gapBar2"></i></a>
+              <a class="period" href="/residual?metric=residual&amp;month=3"><span>Mar</span><b id="gapValue3">…</b><i id="gapBar3"></i></a>
+              <a class="period" href="/residual?metric=residual&amp;month=4"><span>Apr</span><b id="gapValue4">…</b><i id="gapBar4"></i></a>
+              <a class="period" href="/residual?metric=residual&amp;month=5"><span>May</span><b id="gapValue5">…</b><i id="gapBar5"></i></a>
+              <a class="period" href="/residual?metric=residual&amp;month=6"><span>Jun</span><b id="gapValue6">…</b><i id="gapBar6"></i></a>
+              <a class="period" href="/residual?metric=residual&amp;month=7"><span>Jul</span><b id="gapValue7">…</b><i id="gapBar7"></i></a>
+              <a class="period" href="/residual?metric=residual&amp;month=8"><span>Aug</span><b id="gapValue8">…</b><i id="gapBar8"></i></a>
+              <a class="period" href="/residual?metric=residual&amp;month=9"><span>Sep</span><b id="gapValue9">…</b><i id="gapBar9"></i></a>
+              <a class="period" href="/residual?metric=residual&amp;month=10"><span>Oct</span><b id="gapValue10">…</b><i id="gapBar10"></i></a>
+              <a class="period" href="/residual?metric=residual&amp;month=11"><span>Nov</span><b id="gapValue11">…</b><i id="gapBar11"></i></a>
+              <a class="period" href="/residual?metric=residual&amp;month=12"><span>Dec</span><b id="gapValue12">…</b><i id="gapBar12"></i></a>
+            </div>
+            <small class="ct" id="gapCoverage"></small>
+            <a class="open" id="gapOpen" href="/residual?metric=residual">Explore year or select a month ↗</a>
           </div>
           <div class="chart"><div class="ct">Capture rate (%)</div><div class="canvasWrap"><canvas id="c5"></canvas></div></div>
           <div class="chart"><div class="ct">Solar @ neg price (%)</div><div class="canvasWrap"><canvas id="c6"></canvas></div></div>
@@ -549,6 +561,8 @@
         const zone = $("zone").value;
         const month = $("month").value;
         const year = $("year").value;
+        $("gapOpen").href="/residual?metric=residual&month="+month;
+        $("gapOpen").textContent="Explore "+(month==="all"?"full year":$("month").selectedOptions?.[0]?.textContent||month)+" · DE-LU 2025 ↗";
         currentZone = zone; currentMonth = month; currentYear = year;
         closeDayView();
 
@@ -623,24 +637,26 @@
         }
       }
 
-      // The pilot covers four specific weeks only. Never present these as a full year.
       async function loadGapOverview(){
-        const weeks = ["2025-01-13","2025-04-14","2025-07-14","2025-10-20"];
-        const totals = await Promise.all(weeks.map(async week=>{
-          try {
-            const {series:s} = await fetchJson("/api/residual?week="+week);
-            const columns = [s.load,s.B16,s.B18,s.B19];
-            const count = week==="2025-10-20" ? 676 : 672;
-            if(columns.some(a=>a.length!==count || !a.every(Number.isFinite))) return null;
-            return s.load.reduce((sum,mw,i)=>sum+Math.max(0,mw-s.B16[i]-s.B18[i]-s.B19[i]),0)/4000;
-          } catch { return null; }
-        }));
-        const max = Math.max(1,...totals);
-        weeks.forEach((week,i)=>{
-          const value=totals[i];
-          $("gapValue"+i).textContent=value===null?"Unavailable":value.toLocaleString("en-GB",{maximumFractionDigits:1});
-          $("gapBar"+i).style.width=(100*value/max)+"%";
-        });
+        try{
+          const {start,year,rows,pending}=await fetchJson("/api/operating-year");
+          if(pending){$("gapCoverage").textContent="Preparing 2025…";setTimeout(loadGapOverview,30000);return}
+          if(year!==2025||rows?.length!==35040||!Number.isFinite(start))throw Error();
+          const calendar=new Intl.DateTimeFormat("en-GB",{month:"numeric",timeZone:"Europe/Berlin"});
+          const totals=Array(13).fill(0), missing=Array(13).fill(0);
+          let month;
+          rows.forEach(([load,solar,wind,,fossil],i)=>{
+            if(i%4===0)month=Number(calendar.format((start+900*i)*1000));
+            if(![load,solar,wind,fossil].every(Number.isFinite)){missing[month]++;return}
+            totals[month]+=Math.max(0,load-solar-wind)/4000;
+          });
+          const max=Math.max(1,...totals);
+          for(let m=1;m<=12;m++){
+            $("gapValue"+m).textContent=totals[m].toLocaleString("en-GB",{maximumFractionDigits:0})+(missing[m]?"*":"");
+            $("gapBar"+m).style.width=(100*totals[m]/max)+"%";
+          }
+          $("gapCoverage").textContent=missing.some(Boolean)?"* Missing intervals excluded":"";
+        }catch{$("gapCoverage").textContent="2025 observations unavailable"}
       }
 
       async function init(){
