@@ -51,21 +51,21 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 @media(max-width:600px){#peakCards{grid-template-columns:repeat(2,minmax(0,1fr))}table{font-size:12px}th,td{padding:7px 3px}#mode{font-size:13px}}
 </style></head>
 <body><nav><a href="/#dashboard"><b>enerlyzer</b></a><a href="/#dashboard">← Solar dashboard</a></nav>
-<main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; storage</h1><label>Simulation <select id="mode"><option value="peak">Peak shaving · grid charging</option><option value="fossil">Fossil displacement · renewable surplus</option></select></label></div>
+<main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; BESS</h1><label>Simulation <select id="mode"><option value="peak">Peak shaving · grid charging</option><option value="fossil">Fossil displacement · renewable surplus</option></select></label></div>
 <div class="line"><label>Data year <select id="year"><option>2025</option></select></label>
 <label>Month <select id="month"><option value="all">Full year</option><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select></label></div></header>
 <p id="status" role="status">Loading ENTSO-E…</p>
 <div id="results" hidden>
 <div class="annualNumbers" id="peakCards" aria-live="polite">
-<div>Historical peak<strong id="peakHistory"></strong></div>
-<div>Peak before storage<strong id="peakBase"></strong></div>
-<div>Battery peak reduction<strong id="peakDelta"></strong></div>
+<div>Actual peak<strong id="peakHistory"></strong></div>
+<div>Peak before BESS<strong id="peakBase"></strong></div>
+<div>BESS peak reduction<strong id="peakDelta"></strong></div>
 <div><span id="peakLabel"></span><strong id="peakLeft"></strong></div>
 </div>
 <article id="metrics" hidden aria-live="polite">
 <div><small>Fossil remaining · model estimate</small><strong id="remaining"></strong></div>
 <p id="comparison"></p></article>
-<div class="layout"><aside class="box"><div class="line"><h2>Extra battery</h2><button id="reset">Reset</button></div>
+<div class="layout"><aside class="box"><div class="line"><h2>Additional BESS</h2><button id="reset">Reset</button></div>
 <div class="controls" id="battery"></div>
 <div class="line"><button id="largeCase">400 GW × 10 h</button><a id="hoursLink" href="#bands">Capacity hours ↓</a></div>
 <p class="note" id="duration"></p>
@@ -103,12 +103,12 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 <section class="box" id="bands">
 <div class="line"><h2>Residual load by capacity band · <span id="bandPeriod"></span></h2>
 <select id="bandMode" aria-label="Hours by capacity band"><option value="on">Hours above lower edge</option><option value="full">Equivalent full-load hours</option></select></div>
-<div style="overflow:auto"><table><thead><tr><th>Band (GW)</th><th>Historical</th><th>Before storage</th><th>After storage</th></tr></thead><tbody id="bandRows"></tbody></table></div>
+<div style="overflow:auto"><table><thead><tr><th>Band (GW)</th><th>Actual</th><th>Before BESS</th><th>After BESS</th></tr></thead><tbody id="bandRows"></tbody></table></div>
 </section>
 <details id="peakNotes" class="box"><summary>Data &amp; method</summary>
 <p>Hours above the lower edge count 0.25 h per qualifying interval. Full-load hours divide the energy within a band by its width. The table measures demand for capacity across all sources.</p>
 <p>The peak reduction factor is the annual drop in peak load divided by added battery power. The de-rating slider sets the assumed capacity credit independently of dispatch.</p>
-<p>ENTSO-E A65 load minus A75 solar and wind. Historical uses measured output. The scenario scales each 2025 profile by the selected A68 fleet plus added GW divided by 2025 capacity. Wind keeps the observed mix. Other flexibility is not re-optimised.</p>
+<p>ENTSO-E A65 load minus A75 solar and wind. Actual uses measured output. Before BESS includes the selected wind and solar fleet. After BESS adds the simulated battery. The scenario scales each 2025 profile by the selected A68 fleet plus added GW divided by 2025 capacity. Wind keeps the observed mix. Other flexibility is not re-optimised.</p>
 <p>With perfect foresight over 2025, the battery minimises the highest positive residual load, then minimises throughput and the load ceiling during charging. It charges as late as feasible under these constraints. The grid can supply charging from any source. Losses apply on charge. January and December share the same boundary charge. No simultaneous charging and discharging.</p>
 <p>Months show slices of the annual plan. A monthly peak can rise during charging. Missing load, wind or solar intervals are skipped. The model does not optimise prices, power plant operation or cross-border flows. A lower peak does not establish a saving in fuel, emissions or firm capacity.</p>
 </details>
@@ -131,7 +131,7 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 <details hidden id="fossilNotes" class="box"><summary>Data &amp; method</summary>
 <p>Each quarter-hour above the threshold counts as 0.25 h. Full-load hours divide remaining fossil energy by peak fossil output.</p>
 <p id="breakdown"></p><p id="historyNote"></p><p id="coverage"></p>
-<p>Installed net power comes from ENTSO-E A68 (14.1.A), an annual reference, not a live register. Solar is B16. Combined wind keeps the 2025 onshore/offshore output mix. Each profile is scaled by (selected annual capacity + additional GW) / 2025 capacity. Selecting 2026 therefore already changes the historical profile at zero additions. B25 is storage power, with no battery-only energy or state of charge inferred. Existing storage is implicit in the observed system.</p>
+<p>Installed net power comes from ENTSO-E A68 (14.1.A), an annual reference, not a live register. Solar is B16. Combined wind keeps the 2025 onshore/offshore output mix. Each profile is scaled by (selected annual capacity + additional GW) / 2025 capacity. Selecting 2026 therefore already changes the measured profile at zero additions. B25 is storage power, with no battery-only energy or state of charge inferred. Existing storage is implicit in the observed system.</p>
 <p>ENTSO-E Transparency Platform · A75 generation and A65 actual total load. Europe/Berlin local time. Each 15-minute slot represents one quarter of an hour. Coarser interval averages are held constant. Missing fossil, load, wind or solar intervals are excluded and stored energy is held constant. Gaps in other renewable series exclude the affected renewable gap values and any new supply credit for those intervals. Stored energy can still be dispatched against measured fossil output.</p>
 <p>Fossil includes B02–B08. Renewables include B01, B09, B11–13, B15–16 and B18–19. Pumped storage, batteries, nuclear, waste and unclassified output are excluded from both groups. Positive supply gaps are summed separately from surpluses. They can also be met by imports or nuclear.</p>
 <p>Extra renewables first reduce local fossil output up to the renewable supply gap. The battery charges from remaining renewable surplus only. No simultaneous charge and discharge. Usable energy is measured at discharge, with all round-trip losses on charging. Full power assumed available. Starting energy is credited separately from charging within the period.</p>
@@ -240,7 +240,7 @@ function scheduleYear(cfg,available){
     scheduleYear.opened=true;
   },180);
 }
-const seriesNames=['Historical','Before storage','After storage'];
+const seriesNames=['Actual residual load','Wind & solar scenario','Wind & solar scenario + BESS'];
 const colors=['#ffab72','#84a9ff','#51e3ce'];
 let peakResult,peakKey,peakChart,peakSeries,peakRows,peakValid;
 function compareCredit(){
@@ -260,7 +260,7 @@ function drawLevel(){
   const level=+el('level').value;
   const hours=peakSeries.map(a=>h(a.reduce((s,v)=>s+(v>level+1e-8 ? .25 : 0),0)));
   el('levelLabel').value=fmt(level)+' GW';
-  el('levelHours').innerHTML='<span>Before '+hours[1]+'</span> &nbsp;→&nbsp; <b>After '+hours[2]+'</b>';
+  el('levelHours').innerHTML='<span>Before BESS '+hours[1]+'</span> &nbsp;→&nbsp; <b>After BESS '+hours[2]+'</b>';
   peakChart.data.datasets[3].data=[{x:0,y:level},{x:peakSeries[0].length/4,y:level}];
   peakChart.update('none');
 }
@@ -273,7 +273,7 @@ function drawCurve(){
     const points=[],stride=Math.max(1,Math.floor(a.length/900));
     for(let j=0;j<a.length;j+=stride)points.push({x:j/4,y:a[j]});
     points.push({x:a.length/4,y:a.at(-1)});
-    return {hidden:same&&i===0,label:same&&i===1?"Historical = before storage":seriesNames[i],data:points,borderColor:colors[i],backgroundColor:colors[i],
+    return {hidden:same&&i===0,label:same&&i>0?(i===1?"Actual residual load":"Actual + BESS"):seriesNames[i],data:points,borderColor:colors[i],backgroundColor:colors[i],
       borderDash:i===1&&!same?[6,4]:[],pointRadius:0,borderWidth:2};
   });
   sets.push({label:'Threshold',data:[],pointRadius:0,borderWidth:1,borderDash:[4,5],borderColor:'#b9c9dc'});
@@ -304,7 +304,7 @@ function renderPeak(cfg,rows,period,full){
   peakSeries=[rows.map(x=>x.residual),r.profile.slice(start,end),r.net.subarray(start,end)];
   const peaks=peakSeries.map(a=>Math.max(0,...a));
   el('peakPeriod').textContent=el('bandPeriod').textContent=periodName;
-  el('peakLabel').textContent='Peak after storage · '+periodName;
+  el('peakLabel').textContent='Peak after BESS · '+periodName;
   el('peakLeft').textContent=gw(peaks[2])+' GW';
   el('peakBase').textContent=gw(peaks[1])+' GW';
   el('peakHistory').textContent=gw(peaks[0])+' GW';
@@ -319,7 +319,7 @@ function renderPeak(cfg,rows,period,full){
   const labels=full?'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' '):
     Array.from({length:period.at(-1).day},(_,i)=>String(i+1));
   let charged=0,delivered=0;
-  const bars=peakSeries.slice(1).map((a,i)=>[seriesNames[i+1],labels.map(()=>null),colors[i+1]]);
+  const bars=peakSeries.slice(1).map((a,i)=>[i?'After BESS':'Before BESS',labels.map(()=>null),colors[i+1]]);
   rows.forEach((x,i)=>{
     const j=(full?x.month:x.day)-1;
     bars.forEach((b,k)=>b[1][j]=Math.max(b[1][j]??0,peakSeries[k+1][i]));
@@ -429,7 +429,7 @@ function render(){
     Math.max(...trace.map(x=>-x.shift))<cfg.power-0.01?'Available energy or fossil output limits discharge below rated power.':
     'The battery reaches its rated discharge power.';
   chart('powerPlot',labels,[['Recorded profile',before,'#ff9b72'],
-    [metric==='fossil'?'Remaining fossil':'After additions & storage',after,'#51e3ce',true]]);
+    [metric==='fossil'?'Remaining fossil':'After additions & BESS',after,'#51e3ce',true]]);
   chart('energy',labels,[['Stored energy',groups.map(g=>g.n?g.soc/g.n:null),'#8fafff',true]]);
   el('cycles').textContent=fmt(r.start)+' GWh at start · '+fmt(trace.at(-1).soc)+' GWh at end';
   el('summary').textContent='Renewable surplus: '+fmt(r.surplus)+' GWh · Charged: '+fmt(r.charged)+' GWh · Delivered: '+fmt(r.discharged)+' GWh';
