@@ -35,3 +35,14 @@ class Capacity(unittest.TestCase):
         self.assertEqual(capacity(xml,2025),{'B16':86951.58})
         with self.assertRaises(ValueError):
             capacity(xml,2026)
+
+class YearHours(unittest.TestCase):
+    def test_calendar_and_totals(self):
+        from operating_year import edge, aggregate
+        self.assertEqual((edge(13)-edge(1))//900,35040)
+        self.assertEqual((edge(4)-edge(3))//3600,743)
+        self.assertEqual((edge(11)-edge(10))//3600,745)
+        s=dict(load=[100],B16=[10],B18=[4],B19=[8],B04=[5],B02=[22],B10=[10],B11=[3])
+        self.assertEqual(aggregate(s),[[100,10,12,3,27]])
+        s['B04']=[None]
+        self.assertIsNone(aggregate(s)[0][-1])
