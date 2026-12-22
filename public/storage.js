@@ -85,3 +85,32 @@ function backupPeak(load,power,capacity,efficiency){
   return high;
 }
 if(typeof module!=="undefined") module.exports.backupPeak=backupPeak;
+
+// Use the same chronological dispatch for all 35,040 slots. Never repeat a pilot week.
+function yearRows(input){
+  return input.map(([load,solar,wind,other,fossil])=>{
+    if(![load,solar,wind,fossil].every(Number.isFinite))return {missing:true};
+    const residual=(load-solar-wind)/1000;
+    return {solar:solar/1000,wind:wind/1000,residual,
+      gap:other==null?null:residual-other/1000,fossil:fossil/1000};
+  });
+}
+function yearStats(rows,cfg){
+  let unknown=0,partial=0;
+  const valid=[];
+  for(const row of rows){
+    if(row.missing){unknown++;continue}
+    if(row.gap==null)partial++;
+    valid.push(row);
+  }
+  // With missing inputs the charge is held across the gap. No energy is credited.
+  const result=simulate(valid,cfg,0);
+  const descending=(a,b)=>b-a;
+  const sorted=result.trace.map(r=>Math.max(0,r.after)).sort(descending);
+  const original=valid.map(r=>r.fossil).sort(descending);
+  const hours=(threshold=0)=>sorted.reduce((h,v)=>h+(v>threshold+1e-8?0.25:0),0);
+  const peak=sorted[0]||0;
+  return {sorted,original,hours,peak,unknown,partial,energy:result.left,observed:result.base,
+    covered:valid.length/4, equivalent:peak>1e-8?result.left/peak:0,top:hours(Math.max(0,peak-5))};
+}
+if(typeof module!=="undefined")Object.assign(module.exports,{yearRows,yearStats});
