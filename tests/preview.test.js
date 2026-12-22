@@ -26,3 +26,14 @@ test("V4 only forwards dashboard queries to the fixed production origin", async 
     assert.equal((await get("/api/summary/" + p)).status, 400);
   assert.deepEqual(calls, Array(5).fill(["https://www.enerlyzer.org", "error", undefined]));
 });
+
+test('pilot UI is available and arbitrary upstream weeks are refused', async t => {
+  const server = createPreview();
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const get = path => fetch("http://127.0.0.1:" + server.address().port + path);
+  assert.match(await (await get("/")).text(), /href="\/residual"/);
+  assert.match(await (await get("/residual")).text(), /Residual load &amp; storage/);
+  assert.equal((await get("/api/residual?week=2029-01-01")).status,400);
+  assert.equal((await get("/residual.py")).status,404);
+});
