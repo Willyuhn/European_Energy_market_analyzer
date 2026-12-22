@@ -18,6 +18,14 @@ async function checkWeek(week, current, prior){
     const r=dispatch(rows,cfg,history);
     const full=dispatch(rows,cfg,[],true);
     const round=n=>+n.toFixed(2);
+    // Sensitivity only. Fill reservoir gaps with the largest observed output
+    // of the two weeks. Keep both the cached data and the dashboard unchanged.
+    const maxHydro=Math.max(...[prior,current].flatMap(d=>d.series.B12||[]).filter(Number.isFinite));
+    if(week===weeks[0] && Number.isFinite(maxHydro) && current.series.B12){
+      const adjusted=decode({...current,series:{...current.series,B12:current.series.B12.map(x=>x??maxHydro)}});
+      const test=dispatch(adjusted,cfg,history);
+      console.log("DE-LU pilot B12 sensitivity",year,maxHydro,"MW",round(test.surplus),"GWh surplus");
+    }
     console.log("DE-LU pilot 200 GW",week,year,JSON.stringify({
       start:round(r.start),surplus:round(r.surplus),out:round(r.discharged),left:round(r.left),
       fullLeft:round(full.left),peak:round(Math.max(...rows.map(x=>x.fossil))),
