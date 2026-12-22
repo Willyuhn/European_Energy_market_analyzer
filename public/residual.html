@@ -30,6 +30,11 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 #ratingBox label{display:block}
 #ratingBox input:disabled{opacity:.55}
 #mode{width:100%;margin:6px 0}
+#dePanel{border-top:1px solid #33425a;padding-top:12px;margin:12px 0}
+#dePanel summary{color:#56e6d0;font-weight:600}
+#dePanel select,#dePanel input{width:100%;max-width:100%;margin:7px 0}
+#dePanel code{font-size:11px}#dePanel output{display:block}
+#recovery{color:#56e6d0;margin-top:8px;font-size:14px}
 </style></head>
 <body><nav><a href="/#dashboard"><b>enerlyzer</b></a><a href="/#dashboard">← Solar dashboard</a></nav>
 <main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; storage</h1></div>
@@ -51,6 +56,30 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <label><input id="automatic" type="checkbox" checked> Use StromVKG · Annex 4</label>
 <input id="rating" type="range" min="0" max="100" step="1" value="58" disabled>
 <p id="firm"></p><p class="note">Capacity credit only. Does not change stored energy or dispatch.</p></div>
+<details id="dePanel"><summary>German curtailment · scenario</summary>
+<p class="note">Wind and solar that could otherwise be curtailed in Germany. No historical series loaded by default.</p>
+<select id="deMode" aria-label="German curtailment source">
+<option value="off">Off</option><option value="event">Illustrative event</option><option value="csv">Local CSV · Germany</option></select>
+<div id="eventBox" hidden>
+<label>Start · Berlin time <output id="eventTime"></output>
+<input id="eventStart" type="range" min="0" max="671" value="48"></label>
+<label>Curtailed power <output id="eventGW"></output>
+<input id="eventPower" type="range" min="0" max="20" step="0.5" value="5"></label>
+<label>Duration <output id="eventLength"></output>
+<input id="eventHours" type="range" min="1" max="48" value="16"></label>
+</div>
+<div id="csvBox" hidden>
+<input id="deFile" type="file" accept=".csv,text/csv" aria-label="German curtailment CSV">
+<p class="note">Local processing only. One aggregate per quarter-hour in MW. Use UTC interval starts, including the preceding week if available.</p>
+<code>utc,curtailed_mw<br>2025-01-13T11:00:00Z,500</code>
+<p id="fileStatus" class="note" role="status"></p>
+</div>
+<div id="accessBox" hidden>
+<label>Locally accessible <output id="accessPct"></output>
+<input id="access" type="range" min="0" max="100" step="5" value="100"></label>
+<p class="note">100% assumes all batteries can reach the constrained sites. Use a smaller share to test limited access.</p>
+</div>
+</details>
 <details><summary>Charging assumptions</summary>
 <label for="mode">Energy available at the start</label>
 <select id="mode"><option value="history">From previous operation</option><option value="reserve">Fully charged reserve</option></select>
@@ -66,13 +95,13 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <div class="plot"><canvas id="powerPlot"></canvas></div>
 <div class="line"><h2>Stored energy · GWh</h2><small id="cycles"></small></div>
 <div class="plot short"><canvas id="energy"></canvas></div>
-<p class="note" id="summary"></p></section></div>
+<p class="note" id="summary"></p><p id="recovery" aria-live="polite"></p></section></div>
 <details class="box"><summary>Data coverage, definitions &amp; assumptions</summary>
 <p id="breakdown"></p><p id="historyNote"></p><p id="coverage"></p>
 <p>Installed net power comes from ENTSO-E A68 (14.1.A), an annual reference, not a live register. Solar is B16. Combined wind keeps the 2025 onshore/offshore output mix. Each profile is scaled by (selected annual capacity + additional GW) / 2025 capacity. Selecting 2026 therefore already changes the historical profile at zero additions. B25 is storage power, with no battery-only energy or state of charge inferred. Existing storage is implicit in the observed system.</p>
 <p>ENTSO-E Transparency Platform · A75 generation and A65 actual total load. Europe/Berlin local time. Each 15-minute slot represents one quarter of an hour. Coarser interval averages are held constant. Missing fossil, load, wind or solar intervals block the simulation. Gaps in other renewable series suppress the renewable gap total and any new supply credit for those intervals. Stored energy can still be dispatched against measured fossil output.</p>
 <p>Fossil includes B02–B08. Renewables include B01, B09, B11–13, B15–16 and B18–19. Pumped storage, batteries, nuclear, waste and unclassified output are excluded from both groups. Positive supply gaps are summed separately from surpluses. They can also be met by imports or nuclear.</p>
-<p>Extra renewables first reduce local fossil output up to the renewable supply gap. The battery charges from remaining renewable surplus only. No simultaneous charge and discharge. Usable energy is measured at discharge, with all round-trip losses on charging. Full power assumed available. Starting energy is credited separately from charging within the period.</p>
+<p>Extra renewables first reduce local fossil output up to the renewable supply gap. The battery first charges from renewable generation above load. The optional German scenario adds recoverable curtailed wind and solar, including during national deficits. Only enter generation absent from the metered series. Any recovery uses remaining charge power and space. Local generation and local charging cancel in the grid balance. Fossil replacement only occurs on subsequent discharge. The example is a single event relative to the selected period. The accessibility fraction represents a scenario, not measured grid feasibility. No simultaneous charge and discharge. Usable energy is measured at discharge, with all round-trip losses on charging. Full power assumed available. Starting energy is credited separately from charging within the period.</p>
 <p>Illustrative counterfactual, with no modelling of trade, grid constraints, market redispatch or minimum output. Measured renewable surplus may already be exported. The result is a technical potential, not verified avoided generation.</p>
 <a href="https://www.gesetze-im-internet.de/stromvkg/anlage_4.html">StromVKG · Annex 4</a></details></div>
 </main>
@@ -96,7 +125,7 @@ for(const [id,title,unit,min,max,value,step] of options){
   el(id).oninput=()=>{el(id+'Val').value=el(id).value+' '+unit;queueRender()};
   el(id).onchange=render;
 }
-el('reset').onclick=()=>{el('automatic').checked=true;el('mode').value='history';el('base').value='2026';for(const [id,,,,,value] of options)el(id).value=value;render()};
+el('reset').onclick=()=>{el('deMode').value='off';el('access').value='100';el('automatic').checked=true;el('mode').value='history';el('base').value='2026';for(const [id,,,,,value] of options)el(id).value=value;render()};
 const berlin=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',weekday:'short',day:'2-digit',month:'short'});
 const clock=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});
 let data=[],lead=[],generation=0,plots={},codes='';
@@ -129,6 +158,50 @@ function renderRating(){
 }
 el('automatic').onchange=el('rating').oninput=renderRating;
 el('mode').onchange=()=>render();
+let imported=new Map(),fileVersion=0;
+function chargingSource(rows,preceding,cfg,demo){
+  const mode=demo?'off':el('deMode').value;
+  el('dePanel').hidden=demo;
+  el('csvBox').hidden=mode!=='csv';
+  el('eventBox').hidden=mode!=='event';
+  el('accessBox').hidden=!['csv','event'].includes(mode);
+  cfg.access=+el('access').value;
+  el('accessPct').value=cfg.access+'%';
+  if(mode==='event'){
+    el('eventStart').max=rows.length-1;
+    const start=Math.min(+el('eventStart').value,rows.length-1);
+    const slots=rows.slice(start,start+(+el('eventHours').value));
+    const power=+el('eventPower').value;
+    cfg.curtailment=new Map(slots.map(r=>[r.t,power]));
+    el('eventTime').value=rows[start].label;
+    el('eventGW').value=power+' GW';
+    el('eventLength').value=slots.length/4+' h';
+    return 'Illustrative DE event';
+  }
+  if(mode==='csv'){
+    cfg.curtailment=imported;
+    const count=group=>group.filter(r=>imported.has(r.t)).length;
+    return 'German CSV · '+count(rows)+'/'+rows.length+' intervals · prior '+count(preceding)+'/'+preceding.length+' · missing intervals receive no credit';
+  }
+  return '';
+}
+el('deFile').onchange=async()=>{
+  const version=++fileVersion;
+  imported=new Map();
+  el('fileStatus').textContent='Reading…';
+  render();
+  try{
+    const file=el('deFile').files[0];
+    if(!file||file.size>5000000)throw Error('Choose a CSV up to 5 MB.');
+    const values=parseCurtailment(await file.text());
+    if(version!==fileVersion)return;
+    imported=values;
+    el('fileStatus').textContent=values.size+' intervals imported.';
+  }catch(e){if(version===fileVersion)el('fileStatus').textContent=e.message}
+  render();
+};
+el('deMode').onchange=()=>render();
+for(const id of ['access','eventPower','eventStart','eventHours'])el(id).oninput=queueRender;
 function render(){
   const cfg={};
   for(const [id,,unit] of options){cfg[id]=+el(id).value;el(id+'Val').value=cfg[id]+' '+unit}
@@ -161,11 +234,18 @@ function render(){
     el('results').hidden=true;
     return status('Earlier intervals are incomplete. Choose a different week.',true);
   }
+  const source=chargingSource(rows,preceding,cfg,demo);
   const r=dispatch(rows,cfg,preceding,reserve), metric=el('metric').value, duration=cfg.power?cfg.capacity/cfg.power:0;
   renderRating();
   el('duration').textContent=cfg.power?fmt(duration)+' h at rated power':'No discharge power';
   el('remaining').textContent=fmt(r.left)+' GWh';
+  el('recovery').textContent='';
+  if(source){
+    const baseline=dispatch(rows,{...cfg,curtailment:null},preceding,reserve);
+    el('recovery').textContent=source+' · '+fmt(r.curtailed)+' GWh offered · '+fmt(r.recovered)+' GWh captured · '+fmt(baseline.left-r.left)+' GWh additional fossil reduction';
+  }
   el('comparison').textContent=fmt(r.base)+' GWh recorded · '+fmt(r.base-r.left)+' GWh replaced'+(r.base?' ('+fmt(100*(r.base-r.left)/r.base)+'%)':'');
+  if(source)el('comparison').textContent+=el('deMode').value==='event'?' · Illustrative DE event':' · German CSV scenario';
   if(reserve)el('comparison').textContent+=' · Full reserve assumed';
 
   const labels=rows.map(d=>d.label);
@@ -176,7 +256,7 @@ function render(){
   const title={fossil:'Fossil generation',residual:'Positive residual load',gap:'Positive renewable gap'}[metric];
   el('impact').textContent=before.includes(null)?title+' · partial series':title+' · '+fmt(energy(before))+' → '+fmt(energy(after))+' GWh';
   el('limit').textContent=!cfg.power||!cfg.capacity?'Set both power and usable energy to dispatch the battery.':
-    !r.start&&!r.charged?'The battery starts empty. No usable renewable surplus was available to charge it.':
+    !r.start&&!r.charged?'The battery starts empty. No accessible charging energy was available.':
     r.discharged && !trace.at(-1).soc && !r.charged?'The starting energy was used up and no renewable surplus replenished it.':
     !r.discharged?'No subsequent fossil output available to displace.':
     Math.max(...trace.map(x=>-x.shift))<cfg.power-0.01?'Available energy or fossil output limits discharge below rated power.':
@@ -185,7 +265,7 @@ function render(){
     [metric==='fossil'?'Remaining fossil':'After additions & storage',after,'#51e3ce',true]]);
   chart('energy',labels,[['Stored energy',trace.map(x=>x.soc),'#8fafff',true]]);
   el('cycles').textContent=fmt(r.start)+' GWh at start · '+fmt(trace.at(-1).soc)+' GWh at end';
-  el('summary').textContent='Renewable surplus: '+fmt(r.surplus)+' GWh · Charged: '+fmt(r.charged)+' GWh · Delivered: '+fmt(r.discharged)+' GWh';
+  el('summary').textContent='Generation above load: '+fmt(r.surplus)+' GWh · Charged: '+fmt(r.charged)+' GWh · Delivered: '+fmt(r.discharged)+' GWh';
   el('breakdown').textContent=fmt(r.base)+' GWh recorded fossil generation − '+fmt(r.direct)+' GWh replaced directly by wind and solar − '+fmt(r.discharged)+' GWh supplied by the extra battery = '+fmt(r.left)+' GWh remaining (rounded).';
   el('historyNote').textContent=reserve?'Full reserve: additional stored energy is assumed at the start.':demo?'Synthetic example starts empty.':lead.length?'The model starts empty seven days before the pilot week. Each day inherits the preceding intervals.':'Prior data unavailable. The pilot week starts empty.';
   if(!lead.length&&!demo&&!reserve)el('cycles').textContent+=' · No prior week available';
