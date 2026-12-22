@@ -88,6 +88,26 @@ const valid = {
   day: /^(?:[1-9]|[12]\d|3[01])$/, country: /^[a-zA-Z0-9_-]{1,32}$/
 };
 
+let operatingYear;
+function prepareYear(){
+  if(operatingYear)return;
+  operatingYear={pending:true};
+  const job=execFile("python3",[path.join(__dirname,"operating_year.py")],
+    {timeout:720000, maxBuffer:6000000,env:{HOME:process.env.HOME,PATH:process.env.PATH}},
+    (err,out)=>{
+      try{
+        const year=JSON.parse(out);
+        if(err||year.rows?.length!==35040)throw Error();
+        operatingYear=year;
+        console.log("Operating year ready",year.rows.length,"incomplete",year.rows.filter(row=>row.includes(null)).length);
+        if(typeof reportHours==="function")reportHours(year);
+      }catch{operatingYear={error:"Annual data unavailable"};console.warn("Operating year unavailable");}
+    });
+  job.stderr.on("data",chunk=>{
+    for(const line of String(chunk).split("\n"))if(/^year import [0-9]+ A[0-9]+ \w+ \w+$/.test(line))console.warn(line);
+  });
+}
+
 function createPreview(request = fetch) {
   const page = fs.readFileSync(path.join(__dirname, "public/index.html"), "utf8")
     .replace("<title>", "<title>[V4] ")
@@ -111,6 +131,10 @@ function createPreview(request = fetch) {
       }
       if (url.pathname === "/residual") {
         return res.writeHead(200, {"Content-Type":"text/html; charset=utf-8"}).end(lab);
+      }
+      if (url.pathname === "/api/operating-year") {
+        const year=operatingYear||{pending:true};
+        return res.writeHead(year.pending?202:year.error?503:200, {"Content-Type":"application/json"}).end(JSON.stringify(year));
       }
       if (url.pathname === "/api/capacity") {
         return res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify(await pilot("capacity")));
@@ -144,6 +168,7 @@ function createPreview(request = fetch) {
 // Hostinger loads the entry point via require(). Only the Node test runner skips binding.
 if (!process.env.NODE_TEST_CONTEXT) {
   createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0", async () => {
+    prepareYear();
     pilot("capacity");
     // One cached lead-in for each of the four pilot weeks.
     for (const week of weeks) {
