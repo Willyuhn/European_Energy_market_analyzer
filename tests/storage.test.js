@@ -61,7 +61,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   nodes.month.value='all';
 
   const pending=[];
-  nodes.base.value='2025';
+
   const rows=Array(35040).fill([50000,20000,0,500,10000]);
   rows[31*96+48]=[50000,12000,8000,500,10000];
   rows[80]=[80000,20000,0,500,10000];
@@ -77,7 +77,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
       update(){}
     },
     fetch:async url=>({ok:true,json:async()=>url==='/api/operating-year?prices=1'?{year:2025,prices,start:Date.UTC(2024,11,31,23)/1000,rows}:url==='/api/capacity'?{
-      2025:{B16:100000,B18:10000,B19:70000},2026:{B16:110000,B18:11000,B19:75000,B25:14000}
+      2025:{B16:100000,B18:10000,B19:70000,B25:14000},2026:{B16:100000,B18:10000,B19:70000,B25:20000}
     }:null})
   };
   await require('node:vm').runInNewContext(js,context);
@@ -87,6 +87,9 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.equal(plots.peakProfile.data.labels.length,12);
   assert.equal(nodes.peakHistory.textContent,'60.00 GW');
   assert.match(nodes.bandRows.innerHTML,/20–30/);
+  assert.equal(+nodes.capacity.value,40);
+  assert.match(nodes.source.textContent,/1 Jan 2026/);
+  nodes.capacity.value='80';
   for(const [offline,peak,delta,online] of [
     [20,44,16,'16 GW / 64 GWh available'],
     [100,60,0,'0 GW / 0 GWh available'],
@@ -121,12 +124,12 @@ test('dashboard renders, updates controls and switches from annual to daily tota
     assert.ok(nodes[key].textContent.endsWith(new Intl.NumberFormat('en-GB',{maximumFractionDigits:1}).format(value)+' GWh'));
   }
   assert.equal(t.datasets[0].data[48],30);
-  nodes.solar.value='100';nodes.solar.oninput();pending.shift()();
+  nodes.solar.value='200';nodes.solar.oninput();pending.shift()();
   assert.equal(t.datasets[1].data[48],18);
-  nodes.wind.value='80';nodes.wind.oninput();pending.shift()();
+  nodes.wind.value='160';nodes.wind.oninput();pending.shift()();
   assert.equal(t.datasets[1].data[48],10);
   assert.equal(t.datasets[0].data[48],30);
-  nodes.solar.value='0';nodes.solar.oninput();pending.shift()();
+  nodes.solar.value='100';nodes.solar.oninput();pending.shift()();
   assert.ok(t.datasets[2].data[48]>22);
   assert.ok(t.datasets[2].data[49]<30);
   nodes.reset.onclick();
@@ -162,15 +165,32 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   nodes.month.value='10';nodes.month.onchange();
   assert.equal(t.labels.length,745*4);
   nodes.solar.value='5'; nodes.solar.oninput();
-  nodes.solar.value='10'; nodes.solar.oninput();
+  nodes.solar.value='110'; nodes.solar.oninput();
   assert.equal(pending.length,1);
   pending.shift()();
   assert.equal(t.datasets[1].data[0],28);
-  assert.match(nodes.solarTotal.textContent,/110.00 GW/);
-  nodes.base.value='2026';nodes.base.onchange();
-  assert.match(nodes.solarTotal.textContent,/120.00 GW/);
-  assert.match(nodes.source.textContent,/14.00 GW/);
-  assert.equal(t.datasets[1].data[0],26);
+  assert.match(nodes.solarTotal.textContent,/\+10.00 GW/);
+  nodes.month.value='6';nodes.month.onchange();
+  const values=()=>['solar','wind','power','capacity'].map(k=>+nodes[k].value);
+  assert.match(nodes.source.textContent,/interpolated/);
+  assert.deepEqual(values(),[100,80,17,34]);
+  assert.equal(t.datasets[1].data[0],t.datasets[0].data[0]);
+  for(const k of ['solar','wind','power']){
+    assert.match(html,new RegExp("'"+k+"','Total [^']+','GW',0,500,"));
+    nodes[k].value='500';
+  }
+  nodes.capacity.value='5000';nodes.capacity.onchange();
+  assert.equal(nodes.duration.textContent,'10 h at rated power');
+  nodes.reset.onclick();
+  assert.match(nodes.source.textContent,/interpolated/);
+  assert.deepEqual(values(),[100,80,17,34]);
+  nodes.month.value='all';nodes.month.onchange();
+  assert.deepEqual(values(),[100,80,20,40]);
+  require('node:vm').runInNewContext('startFleet=fleet({B16:86951.58,B18:9215,B19:63403.17,B25:11009});endFleet=fleet({B16:104029.51,B18:9226.42,B19:67922.93,B25:14025.81})',context);
+  nodes.month.value='6';nodes.month.onchange();
+  assert.deepEqual(values(),[95.49,74.88,12.52,25.04]);
+  nodes.month.value='12';nodes.month.onchange();
+  assert.deepEqual(values(),[104.03,77.15,14.03,28.06]);
 });
 
 test('incomplete reservoir generation does not invent charge or erase fossil output',()=>{
