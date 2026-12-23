@@ -321,3 +321,209 @@ function priceDispatch(profile,slots,power,capacity,eff){
   return {net,soc,cash,before,peak,reduction:before-peak};
 }
 if(typeof module!=="undefined")module.exports.priceDispatch=priceDispatch;
+
+// A68 nameplate and A75 output are MW. Restrict additional fossil dispatch
+// to the sum of demonstrated monthly fuel maxima, capped by installed MW.
+// A low estimate must never erase actual production in the reference case.
+function fleetEnvelope(annual,demonstrated){
+  const limits={};
+  for(let m=1;m<=12;m++){
+    const seen=demonstrated?.[m];
+    if(!['B02','B04','B05'].every(k=>Number.isFinite(seen?.[k])&&
+        Number.isFinite(annual?.[2025]?.[k])&&Number.isFinite(annual?.[2026]?.[k])))continue;
+    let installed=0,available=0;
+    for(let i=2;i<=8;i++){
+      const k='B0'+i,a=annual[2025][k],b=annual[2026][k];
+      if(!Number.isFinite(a)||!Number.isFinite(b))continue;
+      const cap=(a+(b-a)*(m-.5)/12)/1000;
+      installed+=cap;
+      if(Number.isFinite(seen[k]))available+=Math.min(cap,seen[k]/1000);
+    }
+    if(available>0)limits[m]={installed,available};
+  }
+  return limits;
+}
+
+// Monotone least squares on 3 GW residual-demand bins with monthly
+// fixed effects. Pool adjacent violators, interpolate between bin means.
+function fitStack(rows){
+  const offsets=new Float64Array(13),bins=new Map();
+  for(const x of rows){
+    const k=Math.floor(x.residual/3);
+    if(!bins.has(k))bins.set(k,{k,n:0,x:0,y:0,counts:new Float64Array(13)});
+    const b=bins.get(k);
+    b.n++;b.x+=x.residual;b.y+=x.price;b.counts[x.month]++;
+  }
+  const sorted=[...bins.values()].sort((a,b)=>a.k-b.k);
+  if(!sorted.length)throw Error('Missing market data');
+  let curve;
+  for(let pass=0;pass<6;pass++){
+    const blocks=[];
+    for(const b of sorted){
+      let y=b.y;
+      for(let m=1;m<=12;m++)y-=offsets[m]*b.counts[m];
+      const next={n:b.n,y,first:b.k,last:b.k};
+      while(blocks.length&&blocks.at(-1).y/blocks.at(-1).n>next.y/next.n){
+        const prev=blocks.pop();
+        next.n+=prev.n;next.y+=prev.y;next.first=prev.first;
+      }
+      blocks.push(next);
+    }
+    const nodes=sorted.map(b=>{
+      const g=blocks.find(z=>z.last>=b.k);
+      return [b.x/b.n,g.y/g.n];
+    });
+    curve=q=>{
+      let l=0,h=nodes.length-1;
+      if(q<=nodes[l][0])return nodes[l][1];
+      if(q>=nodes[h][0])return nodes[h][1];
+      while(h-l>1){const mid=(l+h)>>1;if(nodes[mid][0]<q)l=mid;else h=mid}
+      return nodes[l][1]+(nodes[h][1]-nodes[l][1])*(q-nodes[l][0])/(nodes[h][0]-nodes[l][0]);
+    };
+    const n=new Float64Array(13);
+    offsets.fill(0);
+    for(const x of rows){offsets[x.month]+=x.price-curve(x.residual);n[x.month]++}
+    for(let m=1;m<=12;m++)offsets[m]/=n[m]||1;
+  }
+  return (q,m)=>curve(q)+offsets[m];
+}
+function calibrateMarket(slots,annual,demonstrated){
+  const limits=fleetEnvelope(annual,demonstrated);
+  const rows=slots.filter(x=>Number.isFinite(x.price)&&Number.isFinite(x.fossil)&&Number.isFinite(x.residual));
+  // Withhold seven consecutive days per month. Never use the actual
+  // price anchor in the prediction test. Refit on all days for scenarios.
+  const train=rows.filter(x=>x.day<15||x.day>21);
+  const means=new Float64Array(13),counts=new Float64Array(13);
+  for(const x of train){means[x.month]+=x.price;counts[x.month]++}
+  let error=0,reference=0,n=0;
+  if(train.length){
+    const predict=fitStack(train);
+    for(const x of rows)if(x.day>=15&&x.day<=21&&counts[x.month]){
+      error+=Math.abs(x.price-predict(x.residual,x.month));
+      reference+=Math.abs(x.price-means[x.month]/counts[x.month]);n++;
+    }
+  }
+  const curve=fitStack(rows);
+  return {limits,curve,validation:{n,mae:n?error/n:null,reference:n?reference/n:null}};
+}
+
+// Anchor the stack at the observed DA clearing point. On moving into
+// costlier supply, a below-curve discount fades over 6 GW (two bins);
+// high-price scarcity premia fade symmetrically on the sell side.
+// This preserves monotonicity in both directions.
+function marginalPrice(curve,row,q){
+  const delta=row.price-curve(row.residual,row.month);
+  const distance=q-row.residual;
+  const weight=distance*delta<0?Math.max(0,1-Math.abs(distance)/6):1;
+  return curve(q,row.month)+delta*weight;
+}
+
+// Fixed historical net imports and non-fossil output. Negative thermal
+// requirement represents spill. Only positive demand can absorb discharge.
+function marketDispatch(profile,slots,power,capacity,eff,market){
+  const n=profile.length,net=Float64Array.from(profile),cash=new Float64Array(n);
+  const soc=new Float64Array(n+1),fossil=new Float64Array(n).fill(NaN);
+  const shortfall=new Float64Array(n),price=new Float64Array(n).fill(NaN);
+  const {limits,curve}=market;
+  for(let a=0,b;a<n;a=b){
+    b=a+1;
+    while(b<n&&slots[b].month===slots[a].month&&slots[b].day===slots[a].day)b++;
+    const buys=[],sells=[];
+    for(let i=a;i<b;i++){
+      const x=slots[i],limit=limits[x.month];
+      if(!limit||!Number.isFinite(x.fossil)||!Number.isFinite(x.price)||!power||!capacity)continue;
+      const base=profile[i],need=x.fossil+(base-x.residual);
+      const headroom=Math.max(x.fossil,limit.available)-need;
+      const charge=Math.min(power,capacity*4/eff,headroom);
+      const discharge=Math.min(power,capacity*4,need,base);
+      // Conservative end-of-block bid prices. Each offer is in delivered
+      // GWh, so losses are paid on the charging side only.
+      function offer(max,side,list){
+        if(max<=1e-9)return;
+        const steps=Math.min(24,Math.ceil(max));
+        const step=max/steps;
+        for(let j=1;j<=steps;j++){
+          const rate=marginalPrice(curve,x,base+side*j*step)/(side>0?eff:1);
+          const volume=step*(side>0?eff:1)/4;
+          const prev=list.at(-1);
+          if(prev&&prev.i===i&&prev.rate===rate)prev.volume+=volume;
+          else list.push({i,rate,volume});
+        }
+      }
+      offer(charge,1,buys);offer(discharge,-1,sells);
+    }
+    if(buys.length&&sells.length){
+      buys.sort((x,y)=>x.rate-y.rate);
+      sells.sort((x,y)=>y.rate-x.rate);
+      // Exact merit-order matching for each possible buy/sell split of
+      // the discretised daily problem. No charge and sale in the same slot.
+      let best=0,cut=0,delivery=0;
+      for(let t=a+1;t<b;t++){
+        let l=0,r=0,buy=0,sell=0,total=0,value=0;
+        while(total<capacity-1e-10){
+          while(l<buys.length&&buys[l].i>=t)l++;
+          while(r<sells.length&&sells[r].i<t)r++;
+          if(l===buys.length||r===sells.length)break;
+          const spread=sells[r].rate-buys[l].rate;
+          if(spread<=1e-8)break;
+          if(!buy)buy=buys[l].volume;
+          if(!sell)sell=sells[r].volume;
+          const q=Math.min(buy,sell,capacity-total);
+          total+=q;value+=spread*q;
+          buy-=q;sell-=q;
+          if(buy<=1e-10){l++;buy=0}
+          if(sell<=1e-10){r++;sell=0}
+        }
+        if(value>best+1e-8){cut=t;best=value;delivery=total}
+      }
+      function apply(list,sign){
+        let left=delivery;
+        for(let k=0,j;k<list.length&&left>1e-10;k=j){
+          let volume=0;
+          for(j=k;j<list.length&&list[k].rate===list[j].rate;j++)volume+=list[j].volume;
+          const ratio=Math.min(1,left/volume);
+          for(let u=k;u<j;u++)net[list[u].i]+=sign*4*list[u].volume*ratio;
+          left-=ratio*volume;
+        }
+      }
+      if(cut){
+        apply(buys.filter(o=>o.i<cut),1/eff);
+        apply(sells.filter(o=>o.i>=cut),-1);
+      }
+    }
+    for(let i=a;i<b;i++){
+      const x=slots[i],flow=net[i]-profile[i];
+      soc[i+1]=soc[i]+flow*(flow>0?eff:1)/4;
+      if(Number.isFinite(x.price)){
+        price[i]=marginalPrice(curve,x,net[i]);
+        cash[i]=-flow*250*price[i];
+      }
+      if(!Number.isFinite(x.fossil)||!limits[x.month])continue;
+      const need=Math.max(0,x.fossil+(net[i]-x.residual));
+      fossil[i]=Math.min(need,Math.max(x.fossil,limits[x.month].available));
+      shortfall[i]=need-fossil[i];
+    }
+  }
+  return {net,soc,cash,fossil,price,shortfall,profile};
+}
+if(typeof module!=="undefined")Object.assign(module.exports,{fleetEnvelope,fitStack,calibrateMarket,marginalPrice,marketDispatch});
+
+function scenario(slots,cfg,market){
+  const solar=cfg.solar/cfg.historical.solar-1,wind=cfg.wind/cfg.historical.wind-1;
+  const profile=slots.map(x=>x.residual-x.solar*solar-x.wind*wind);
+  return marketDispatch(profile,slots,cfg.power,cfg.capacity,cfg.eff/100,market);
+}
+if(typeof module!=="undefined")module.exports.scenario=scenario;
+if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
+  let slots,market;
+  self.onmessage=({data})=>{
+    if(data.slots){
+      slots=data.slots;
+      market=calibrateMarket(slots,data.annual,data.demonstrated);
+      return;
+    }
+    const result=scenario(slots.slice(data.start,data.end),data.cfg,market);
+    delete result.soc;
+    self.postMessage(result,Object.values(result).filter(ArrayBuffer.isView).map(a=>a.buffer));
+  };
+}
