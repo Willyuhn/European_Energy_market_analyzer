@@ -196,11 +196,18 @@ def tasks(folder,today,now,history):
 def publish_mysql(folder):
     import subprocess
     from pathlib import Path
-    script=Path(__file__).resolve().with_name('publish_gap.py')
-    interpreter=folder.parent.parent/'enerlyzer-etl'/'venv'/'bin'/'python'
-    if script.exists() and interpreter.exists():
-        return subprocess.run([str(interpreter),str(script)],timeout=80,stderr=subprocess.DEVNULL).returncode==0
-    return False
+    import shutil
+    node=shutil.which("node")
+    script=Path(__file__).resolve().with_name('preview.js')
+    if not node or not script.is_file() or 'GAP_PUBLISH_CLI' not in script.read_text():
+        print('V4 gap publication deferred to application')
+        return False
+    try:
+        job=subprocess.run([node,str(script),'--publish-gap'],timeout=70,stderr=subprocess.DEVNULL)
+        return job.returncode==0
+    except (OSError,subprocess.TimeoutExpired):
+        print('V4 gap publication deferred to application')
+        return False
 
 
 def batch(folder):
@@ -211,10 +218,13 @@ def batch(folder):
         except BlockingIOError:
             print('V4 comparison already running')
             return
-        marker=folder/'mysql-sync-v1'
+        marker=folder/'mysql-sync-v2'
         def sync():
-            if publish_mysql(folder):
-                marker.touch()
+            try:
+                if publish_mysql(folder):
+                    marker.touch()
+            except Exception as exc:
+                print('V4 publish deferred',type(exc).__name__)
         if not marker.exists() or any(p.stat().st_mtime>marker.stat().st_mtime for p in folder.glob('*-20??.json')):
             sync()
         state=folder/'queue.json'
