@@ -8,6 +8,9 @@ import pwd
 import re
 import sqlite3
 import sys
+import fcntl
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -50,6 +53,32 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class RatePaused(Exception):
+    pass
+
+
+def request_gate(pause=0):
+    """One clock for every V4 process and thread, including retries."""
+    folder = account()/'.enerlyzer-preview'
+    folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    state = folder/'entsoe-next'
+    with (folder/'entsoe-lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        now = time.time()
+        due = float(state.read_text()) if state.exists() else 0
+        if pause:
+            due = max(due,now+pause)
+        else:
+            if due-now>2:
+                raise RatePaused()
+            if due>now:
+                time.sleep(due-now)
+            due = max(due,time.time())+1.02
+        tmp=state.with_suffix('.tmp')
+        tmp.write_text(str(due))
+        tmp.replace(state)
+
+
 def download(kind, start, end, key, zone=ZONE, fuel=None):
     stamp = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y%m%d%H%M")
     domain = "in_Domain" if kind in ("A75","A68") else "outBiddingZone_Domain"
@@ -58,8 +87,17 @@ def download(kind, start, end, key, zone=ZONE, fuel=None):
     if fuel:
         params["psrType"] = fuel
     url = "https://web-api.tp.entsoe.eu/api?" + urllib.parse.urlencode(params)
-    with urllib.request.build_opener(NoRedirect()).open(url, timeout=34) as response:
-        return response.read(12_000_000)
+    opener = urllib.request.build_opener(NoRedirect())
+    request_gate()
+    try:
+        with opener.open(url, timeout=34) as response:
+            return response.read(12_000_000)
+    except urllib.error.HTTPError as error:
+        if error.code == 429:
+            retry = (error.headers or {}).get('Retry-After','')
+            request_gate(max(610,int(retry) if retry.isdigit() else 0))
+            raise RatePaused() from None
+        raise
 
 
 def stamp(s):
