@@ -77,6 +77,9 @@ def fetch_series(code, fuel, a, b, key):
         except HTTPError as exc:
             if exc.code == 400 and b'No matching data' in exc.read(4096):
                 return {}
+            if exc.code in (500,502,503,504,599) and b-a>100*86400:
+                mid=(a+b)//1800*900
+                return {**fetch_series(code,fuel,a,mid,key),**fetch_series(code,fuel,mid,b,key)}
             if exc.code == 429:
                 with gate:
                     next_call = time.monotonic()+65
@@ -150,13 +153,27 @@ def main():
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     today = dt.datetime.now(BERLIN).date()
     key = token()
-    # Serve existing snapshots immediately, even while another process imports.
-    for file in folder.glob('*-20??.json'):
-        code,year=file.stem.rsplit('-',1)
-        if code in ZONES and year in ('2025','2026'):
-            print(json.dumps([int(year),code,json.loads(file.read_text())]),flush=True)
+    # Multiple web workers can share one importer. Waiting readers receive
+    # each new zone as it lands, without duplicating its ENTSO-E requests.
+    sent = {}
+    def publish():
+        for file in folder.glob('*-20??.json'):
+            code,year=file.stem.rsplit('-',1)
+            if code in ZONES and year in ('2025','2026'):
+                stamp = file.stat().st_mtime_ns
+                if sent.get(file)!=stamp:
+                    print(json.dumps([int(year),code,json.loads(file.read_text())]),flush=True)
+                    sent[file]=stamp
+    publish()
     with (folder/'lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(10)
+                publish()
+        publish()
         jobs = {}
         with ThreadPoolExecutor(max_workers=6) as pool:
             for code in sorted(ZONES,key=lambda c:c not in ('DE-LU','FR','ES','NL','PL','AT','BE')):
@@ -167,7 +184,6 @@ def main():
                     file = folder/f'{code}-{year}.json'
                     if file.exists():
                         old = json.loads(file.read_text())
-                        print(json.dumps([year,code,old]),flush=True)
                         if old['end']==str(end):
                             continue
                     jobs[pool.submit(build,folder,code,year,end,key)] = (year,code)
