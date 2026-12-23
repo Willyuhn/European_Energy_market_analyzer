@@ -88,22 +88,18 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.equal(+nodes.capacity.value,40);
   assert.match(nodes.source.textContent,/1 Jan 2026/);
   nodes.capacity.value='80';
-  for(const [offline,delta,online] of [
-    [20,16,'16 GW / 64 GWh available'],
-    [100,0,'0 GW / 0 GWh available'],
-    [0,20,'20 GW / 80 GWh available']
+  for(const [offline,online] of [
+    [20,'16 GW / 64 GWh available'],
+    [100,'0 GW / 0 GWh available'],
+    [0,'20 GW / 80 GWh available']
   ]){
     nodes.offline.value=String(offline);nodes.offline.oninput();pending.shift()();
     assert.equal(nodes.online.textContent,online);
     assert.equal(nodes.backupBefore.textContent,'10.00 GW');
     assert.equal(nodes.backupAfter.textContent,nodes.yearPeak.textContent);
     if(offline===100)assert.equal(nodes.backupAfter.textContent,'10.00 GW');
-    assert.equal(nodes.computed.textContent,delta*5+'%');
   }
-  const old=nodes.backupAfter.textContent;
-  nodes.rating.value='65';nodes.rating.oninput();
-  assert.equal(nodes.factor.value,'65%');
-  assert.equal(nodes.backupAfter.textContent,old);
+  assert.doesNotMatch(html,/Capacity market comparison|Capacity credit factor|ratingBox|compareCredit/);
   nodes.month.value='2';nodes.month.onchange();
   assert.deepEqual(Object.keys(plots).sort(),['durationCurve','timeline']);
   assert.doesNotMatch(html,/pricePlot|peakCurve|peakProfile|bandMode|#bands|bandRows/);
@@ -140,7 +136,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   nodes.month.value='2';nodes.month.onchange();
   assert.equal(t.labels.length,28*96);
   nodes.power.value='0';nodes.power.onchange();
-  assert.equal(nodes.computed.textContent,'—');
+  assert.equal(nodes.duration.textContent,'No discharge power');
   nodes.month.value='all';nodes.reset.onclick();
   assert.ok(plots.durationCurve);
   assert.equal(nodes.timePanel.hidden,true);
@@ -151,12 +147,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.match(nodes.thresholdHours.textContent,/ h$/);
   nodes.largeCase.onclick();
   assert.equal(nodes.duration.textContent,'10 h at rated power');
-  const remaining=nodes.remaining.textContent;
-  for(const factor of [0,40,100]){
-    nodes.rating.value=factor;nodes.rating.oninput();
-    assert.equal(nodes.firm.textContent,'400 GW × '+factor+'% = '+factor*4+' GW credited');
-    assert.equal(nodes.remaining.textContent,remaining);
-  }
+  assert.equal(nodes.online.textContent,'400 GW / 4,000 GWh available');
   nodes.reset.onclick();
   nodes.month.value='3';nodes.month.onchange();
   assert.equal(t.labels.length,743*4);
