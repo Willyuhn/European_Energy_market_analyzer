@@ -49,6 +49,12 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first-child{text-align:left}td:last-child{color:#51e3ce}
 #creditCompare{margin-top:12px;border-top:1px solid #283548;padding-top:10px}#creditCompare b{color:#51e3ce}
 @media(max-width:600px){#peakCards{grid-template-columns:repeat(2,minmax(0,1fr))}table{font-size:12px}th,td{padding:7px 3px}#mode{font-size:13px}}
+#timePanel .plot{height:clamp(280px,38vh,420px)}
+#timePanel select{font-size:14px;padding:7px}
+#inputs.monthly{display:flex;flex-direction:column}
+#inputs.monthly #expansion{order:-1;border-bottom:1px solid #293549;padding-bottom:14px;margin-bottom:16px}
+#inputs.monthly>hr{display:none}
+@media(max-width:850px){#inputs.monthly{display:grid;grid-template-columns:1fr}#inputs.monthly #expansion{order:1;border:0;margin:12px 0 0;padding:0}}
 </style></head>
 <body><nav><a href="/#dashboard"><b>enerlyzer</b></a><a href="/#dashboard">← Solar dashboard</a></nav>
 <main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; BESS</h1><label>Simulation <select id="mode"><option value="peak">Peak shaving · grid charging</option><option value="fossil">Fossil displacement · renewable surplus</option></select></label></div>
@@ -65,7 +71,7 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 <article id="metrics" hidden aria-live="polite">
 <div><small>Fossil remaining · model estimate</small><strong id="remaining"></strong></div>
 <p id="comparison"></p></article>
-<div class="layout"><aside class="box"><div class="line"><h2>Additional BESS</h2><button id="reset">Reset</button></div>
+<div class="layout"><aside class="box" id="inputs"><div class="line"><h2>Additional BESS</h2><button id="reset">Reset</button></div>
 <div class="controls" id="battery"></div>
 <p class="note">Offline units reduce both power and energy. At 0% the full fleet operates.</p>
 <p id="online" style="color:#51e3ce;margin:5px 0 12px"></p>
@@ -80,12 +86,17 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 <div class="line note">Share of installed power <b id="computed"></b></div>
 </div></details>
 <hr>
-<h2>Additional renewables</h2>
+<div id="expansion"><h2>Additional renewables</h2>
 <label>Installed base <select id="base"><option value="2025">2025</option><option value="2026">2026</option></select></label>
 <p class="note" id="source"></p><div class="controls" id="renewables"></div>
 <p class="note">Additions are on top of the selected fleet.</p>
-</aside>
+</div></aside>
 <section id="peakView" class="box">
+<div id="timePanel" hidden>
+<div class="line"><h2 id="timelineTitle"></h2><select id="focusDay" aria-label="Zoom into a day"></select></div>
+<p class="note">15-minute intervals · Berlin time · Shading shows the change from wind and solar</p>
+<div class="plot"><canvas id="timeline" role="img" aria-label="Quarter-hourly residual load in GW"></canvas></div>
+<hr></div>
 <div class="line"><h2>Residual load duration curve · GW</h2><span class="tag" id="peakPeriod"></span></div>
 <p class="note">Demand minus wind and solar · Below zero = surplus</p>
 <div class="plot"><canvas id="peakCurve"></canvas></div>
@@ -291,6 +302,68 @@ function drawCurve(){
       y:{beginAtZero:true,ticks:{color:'#a7bacd'},grid:{color:ctx=>ctx.tick.value===0?'#8898aa':'#273548'}}}}});
   drawLevel();
 }
+const localClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',
+  day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});
+let timeline,monthSlots=[],focusSlots=[],clockLabels=[];
+function drawTimeline(period,periodName){
+  const first=period[0];
+  if(monthSlots[0]!==first){
+    monthSlots=period;
+    el('focusDay').innerHTML='<option value="all">Full month</option>'+
+      Array.from({length:period.at(-1).day},(_,i)=>'<option value="'+(i+1)+'">'+(i+1)+' '+periodName.slice(0,3)+'</option>').join('');
+    el('focusDay').value='all';
+    el('timelineTitle').textContent='Residual load · '+periodName+' · GW';
+    selectFocus();
+  }else updateTimeline();
+}
+function selectFocus(){
+  const day=el('focusDay').value;
+  focusSlots=day==='all'?monthSlots:monthSlots.filter(x=>x.day===+day);
+  clockLabels=focusSlots.map(x=>localClock.format(x.time));
+  updateTimeline();
+}
+el('focusDay').onchange=selectFocus;
+function updateTimeline(){
+  const lines=[
+    ['Actual',x=>x.residual],
+    ['Wind & solar scenario',x=>peakResult.profile[x.index]],
+    ['With BESS',x=>peakResult.net[x.index]]
+  ].map(([label,value],i)=>({
+    label,data:focusSlots.map(x=>x.missing?null:value(x)),
+    borderColor:colors[i],backgroundColor:colors[i]+'28',pointRadius:0,
+    pointHitRadius:6,borderWidth:i===2?1.4:1.8,borderDash:i===2?[5,4]:[],
+    fill:i===1?0:false,spanGaps:false
+  }));
+  if(timeline){
+    timeline.data.labels=clockLabels;
+    lines.forEach((line,i)=>Object.assign(timeline.data.datasets[i],line));
+    timeline.update('none');
+    return;
+  }
+  timeline=new Chart(el('timeline'),{type:'line',data:{labels:clockLabels,datasets:lines},
+    options:{animation:false,responsive:true,maintainAspectRatio:false,
+      interaction:{mode:'index',axis:'x',intersect:false},
+      plugins:{legend:{labels:{color:'#c6d6e8',boxWidth:14}},
+        tooltip:{callbacks:{
+          label:item=>item.dataset.label+' · '+gw(item.parsed.y)+' GW',
+          footer:items=>{
+            const x=focusSlots[items[0]?.dataIndex];
+            if(!x||x.missing)return '';
+            const delta=peakResult.profile[x.index]-x.residual;
+            return 'Wind & solar impact   '+(delta>0?'+':'')+gw(delta)+' GW';
+          }
+        }}},
+      scales:{
+        x:{ticks:{autoSkip:false,color:'#a7bacd',maxRotation:0,callback:(_,i)=>{
+          const day=el('focusDay').value!=='all';
+          if(day)return i%12===0?clockLabels[i].match(/\d\d:\d\d/)[0]:null;
+          const d=focusSlots[i].day;
+          return (!i||focusSlots[i-1].day!==d)&&(d-1)%4===0?clockLabels[i].slice(0,6):null;
+        }},grid:{color:'#233042'}},
+        y:{beginAtZero:true,ticks:{color:'#a7bacd'},grid:{color:c=>c.tick.value===0?'#99abc0':'#273548'}}
+      }}});
+}
+
 function renderPeak(cfg,rows,period,full){
   const key=JSON.stringify(cfg);
   if(key!==peakKey){
@@ -315,6 +388,8 @@ function renderPeak(cfg,rows,period,full){
 
   compareCredit();
   status('ENTSO-E · DE-LU · '+periodName);
+  el('timePanel').hidden=full;
+  if(!full)drawTimeline(period,periodName);
   drawCurve();
   drawBands();
   const labels=full?'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' '):
@@ -353,8 +428,9 @@ async function loadYear(){
     peakValid=[];
     peakRows=input.rows.map(([load,solar,wind],i)=>{
       const {day,month}=data[i];
-      if(![load,solar,wind].every(Number.isFinite))return {day,month,missing:true};
-      const row={day,month,index:peakValid.length,solar:solar/1000,wind:wind/1000,residual:(load-solar-wind)/1000};
+      const time=(input.start+900*i)*1000;
+      if(![load,solar,wind].every(Number.isFinite))return {day,month,time,missing:true};
+      const row={day,month,time,index:peakValid.length,solar:solar/1000,wind:wind/1000,residual:(load-solar-wind)/1000};
       peakValid.push(row);
       return row;
     });
@@ -376,6 +452,7 @@ function render(){
   const peak=el('mode').value!=='fossil';
   for(const id of ['peakCards','peakView','peakNotes','bands','ratingBox'])el(id).hidden=!peak;
   for(const id of ['metrics','fossilView','yearPanel','fossilNotes'])el(id).hidden=peak;
+  el('inputs').className=peak&&!full?'box monthly':'box';
   el('hoursLink').href=peak?'#bands':'#yearPanel';
   el('hoursLink').textContent=peak?'Capacity hours ↓':'Annual hours ↓';
   const source=peak?peakRows:data;
