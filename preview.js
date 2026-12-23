@@ -339,10 +339,134 @@ function createPreview(request = fetch, getBars = chartReader()) {
   });
 }
 
+// GAP_PUBLISH_CLI: one writer across cron and web workers. Only gap tables
+// are written. All periods become visible together at commit.
+function gapPeriods(year,month,zoneList,rows,today){
+  const prefix=year+'-'+String(month).padStart(2,'0');
+  const end=month?Date.UTC(year,month,1):Date.UTC(year+1,0,1);
+  const last=new Date(Math.min(end,Date.parse(today))-86400000).toISOString().slice(0,10);
+  const start=month?prefix+'-01':year+'-01-01';
+  const date=last>=start?last.slice(5):null;
+  const count=month?new Date(end-1).getUTCDate():12;
+  const ranked=[],out=[];
+  for(const zone of zoneList){
+    const map=rows.get(zone)||new Map();
+    const value=map.get(month?prefix:String(year));
+    if(Number.isFinite(value))ranked.push([zone,value]);
+    const values=Array.from({length:count},(_,i)=>map.get((month?prefix:year)+'-'+String(i+1).padStart(2,'0'))??null);
+    out.push([year,month,zone,JSON.stringify({year,last:date,values})]);
+  }
+  ranked.sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
+  out.push([year,month,'all',JSON.stringify({year,last:date,codes:ranked.map(x=>x[0]),values:ranked.map(x=>x[1])})]);
+  return out;
+}
+
+async function publishGap(){
+  const cfg=databaseOptions();
+  const conn=await require('mysql2/promise').createConnection(cfg);
+  let stage='lock';
+  try{
+    const [[lock]]=await conn.query("SELECT GET_LOCK('enerlyzer_gap_publish_v1',0) AS held");
+    if(!Number(lock.held))return false;
+    stage='source';
+    const raw=await require('node:util').promisify(execFile)('python3',[path.join(__dirname,'zone_gap.py'),'--snapshot'],
+      {timeout:30000,maxBuffer:6000000,env:{HOME:process.env.HOME,PATH:process.env.PATH}});
+    const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date());
+    const zones=[...fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8').split('const ZONE_NAMES = ')[1].split('};')[0].matchAll(/"([^"]+)":/g)].map(m=>m[1]);
+    if(zones.length!==45)throw Error('zones');
+    const days=[];
+    const previous={};
+    for(const line of raw.stdout.trim().split('\n').filter(Boolean)){
+      const [year,z,r]=JSON.parse(line);
+      if(!zones.includes(z)||![2025,2026].includes(year))continue;
+      previous[year]??={};
+      let total=0,n=0,expected=0;
+      for(const [d,[g,v,t]] of Object.entries(r.days||{})){
+        const date=year+'-'+d;
+        if(date>=today)continue;
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(g)||g<0||![92,96,100].includes(t)||!Number.isInteger(v)||v<0||v>t)throw Error('invalid day');
+        days.push([z,date,g,v,t]);total+=g;n+=v;expected+=t;
+      }
+      if(expected&&n>=expected*.99)previous[year][z]=Math.round(total*10)/10;
+    }
+    if(!days.length)throw Error('empty');
+    stage='schema';
+    await conn.query('SELECT 1 FROM energy_prices LIMIT 1');
+    await conn.query(`CREATE TABLE IF NOT EXISTS enerlyzer_gap_daily_v1 (
+      zone VARCHAR(32) NOT NULL,day_date DATE NOT NULL,gap_gwh DECIMAL(14,4) NOT NULL,
+      valid_slots SMALLINT UNSIGNED NOT NULL,expected_slots SMALLINT UNSIGNED NOT NULL,
+      PRIMARY KEY(zone,day_date)) ENGINE=InnoDB`);
+    await conn.query(`CREATE TABLE IF NOT EXISTS enerlyzer_gap_charts_v1 (
+      year_id SMALLINT UNSIGNED NOT NULL,month_id TINYINT UNSIGNED NOT NULL,
+      zone VARCHAR(32) NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(year_id,month_id,zone)) ENGINE=InnoDB`);
+    stage='daily';
+    await conn.beginTransaction();
+    const [existing]=await conn.query('SELECT * FROM enerlyzer_gap_daily_v1');
+    const old=new Map(existing.map(r=>[r.zone+r.day_date,r]));
+    const changed=days.filter(([z,d,g,v,t])=>{
+      const r=old.get(z+d);
+      return !r||(v>=r.valid_slots&&(Number(r.gap_gwh)!==g||v!==r.valid_slots||t!==r.expected_slots));
+    });
+    for(let i=0;i<changed.length;i+=500)await conn.query(`INSERT INTO enerlyzer_gap_daily_v1
+      (zone,day_date,gap_gwh,valid_slots,expected_slots) VALUES ?
+      ON DUPLICATE KEY UPDATE gap_gwh=VALUES(gap_gwh),valid_slots=VALUES(valid_slots),expected_slots=VALUES(expected_slots)`,[changed.slice(i,i+500)]);
+    stage='aggregate';
+    const series=new Map();
+    for(const width of [4,7,10]){
+      const [rows]=await conn.execute(`SELECT zone,LEFT(day_date,${width}) AS period_key,COUNT(*) AS n,
+        ROUND(SUM(gap_gwh),1) AS gwh FROM enerlyzer_gap_daily_v1 WHERE day_date<?
+        GROUP BY zone,period_key HAVING SUM(valid_slots)*100>=SUM(expected_slots)*99`,[today]);
+      for(const {zone,period_key:k,n,gwh} of rows){
+        const y=+k.slice(0,4),m=+k.slice(5,7);
+        const first=Date.parse(k+(width===4?'-01-01':width===7?'-01':''));
+        const end=width===4?Date.UTC(y+1,0,1):width===7?Date.UTC(y,m,1):first+86400000;
+        if(Number(n)!==(Math.min(end,Date.parse(today))-first)/86400000)continue;
+        if(!series.has(zone))series.set(zone,new Map());
+        series.get(zone).set(k,Number(gwh));
+      }
+    }
+    stage='publish';
+    const [prior]=await conn.query('SELECT * FROM enerlyzer_gap_charts_v1');
+    const oldBars=new Map(prior.map(r=>[[r.year_id,r.month_id,r.zone].join('/'),r.payload]));
+    const pending=[];
+    for(const year of [2025,2026])for(let month=0;month<=12;month++){
+      for(const row of gapPeriods(year,month,zones,series,today)){
+        if(oldBars.get(row.slice(0,3).join('/'))!==row[3])pending.push(row);
+      }
+    }
+    for(let i=0;i<pending.length;i+=150)await conn.query(`INSERT INTO enerlyzer_gap_charts_v1
+      (year_id,month_id,zone,payload) VALUES ? ON DUPLICATE KEY UPDATE payload=VALUES(payload)`,[pending.slice(i,i+150)]);
+    stage='verify';
+    const [annual]=await conn.query("SELECT year_id,payload FROM enerlyzer_gap_charts_v1 WHERE month_id=0 AND zone='all'");
+    if(annual.length!==2)throw Error('years');
+    const stats=annual.map(({year_id:y,payload})=>{
+      const {codes,values}=JSON.parse(payload);
+      if(y===2025&&!codes.includes('DE-LU'))throw Error('reference');
+      const mismatches=codes.filter((z,i)=>Math.abs(values[i]-(previous[y]?.[z]??-1))>.10001);
+      if(mismatches.length)throw Error('difference');
+      return [y,codes.length,Buffer.byteLength(payload),values[codes.indexOf('DE-LU')]];
+    });
+    await conn.commit();
+    console.log('V4 MySQL gap verified',days.length,changed.length,pending.length,JSON.stringify(stats));
+    return true;
+  }catch(e){
+    await conn.rollback().catch(()=>{});
+    console.warn('V4 MySQL gap error',stage,e.code||'validation');
+    throw e;
+  }finally{await conn.end()}
+}
+async function syncGap(){
+  try{return await publishGap()}catch(e){console.warn('V4 gap deferred',e.code||'validation');return false}
+}
+
 // Hostinger loads the entry point via require(). Only the Node test runner skips binding.
-if (!process.env.NODE_TEST_CONTEXT) {
+if (require.main===module&&process.argv[2]==='--publish-gap'){
+  syncGap().then(ok=>{process.exitCode=ok?0:1});
+}else if (!process.env.NODE_TEST_CONTEXT) {
   createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0", async () => {
     prepareYear();
+    void syncGap();
+    setInterval(syncGap,300000).unref();
     if(process.env.V4_VALIDATE!=='1')return;
     void prices();
     pilot("capacity");
@@ -357,3 +481,5 @@ if (!process.env.NODE_TEST_CONTEXT) {
 }
 module.exports = createPreview;
 module.exports.priceGrid=priceGrid;
+
+module.exports.gapPeriods=gapPeriods;
