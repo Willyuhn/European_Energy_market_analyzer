@@ -20,6 +20,12 @@ def aggregate(series):
              group(["B02","B03","B04","B05","B06","B07","B08"],i)]
             for i,load in enumerate(series["load"])]
 
+def demonstrated(gen):
+    # Highest coincident output is not required: each fuel may peak separately.
+    # This is an empirical dispatch envelope, not outage or unit telemetry.
+    return {k:max((v for v in gen[k] if v is not None),default=None)
+            for k in ("B02","B03","B04","B05","B06","B07","B08") if k in gen}
+
 def save(file, value):
     tmp=file.with_suffix(".tmp")
     tmp.write_text(json.dumps(value,separators=(",",":"),allow_nan=False))
@@ -30,7 +36,7 @@ def build():
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     with (folder/"lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        output=folder/"annual.json"
+        output=folder/"annual-fleet-v1.json"
         if output.exists():
             return output.read_text()
         key=token()
@@ -55,15 +61,17 @@ def build():
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(fetch,[(m,k) for m in range(1,13) for k in ("A75","A65")]))
         rows=[]
+        demonstrated_mw={}
         for m in range(1,13):
             gen,load=[json.loads((folder/f"{m}-{k}.json").read_text()) for k in ("A75","A65")]
             required={"B01","B02","B04","B05","B11","B16","B18","B19"}
             if not required.issubset(gen) or "load" not in load:
                 raise ValueError()
+            demonstrated_mw[m]=demonstrated(gen)
             rows.extend(aggregate({**gen,**load}))
         if len(rows)!=35040:
             raise ValueError()
-        save(output,{"year":2025,"start":edge(1),"rows":rows})
+        save(output,{"year":2025,"start":edge(1),"rows":rows,"demonstratedMW":demonstrated_mw})
         return output.read_text()
 
 if __name__=="__main__":
