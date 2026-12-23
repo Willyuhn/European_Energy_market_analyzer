@@ -2,11 +2,10 @@
 import datetime as dt
 import fcntl
 import json
-import threading
+import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.error import HTTPError
-from residual import BERLIN, account, token, download, parse
+from residual import RatePaused, BERLIN, account, token, download, parse
 from operating_year import save
 
 # ENTSO-E Transparency Platform bidding zones, keyed by dashboard identifiers.
@@ -58,22 +57,28 @@ ZONES = {
   "SK": "10YSK-SEPS-----K"
 }
 OFFSHORE = set('BE DE-LU DK1 DK2 FI FR IE-SEM IT-South IT-Sardinia IT-Sicily NO1 NO2 NO3 NO4 NO5 NL PL PT SE1 SE2 SE3 SE4 ES'.split())
-gate = threading.Lock()
-next_call = 0
+remaining=24
+deadline=float('inf')
+
+
+class BatchLimit(Exception):
+    pass
 
 
 def fetch_series(code, fuel, a, b, key):
-    global next_call
+    global remaining
     kind = 'A65' if fuel == 'load' else 'A75'
     for attempt in range(2):
-        with gate:
-            time.sleep(max(0, next_call-time.monotonic()))
-            next_call = time.monotonic()+0.48
+        if remaining<=0 or time.monotonic()>=deadline:
+            raise BatchLimit()
+        remaining-=1
         try:
             xml = download(kind, a, b, key, ZONES[code], None if kind == 'A65' else fuel)
             if b'No matching data' in xml:
                 return {}
             return parse(xml, kind, a, b, ZONES[code]).get(fuel, {})
+        except (RatePaused,BatchLimit):
+            raise
         except HTTPError as exc:
             if exc.code == 400 and b'No matching data' in exc.read(4096):
                 return {}
@@ -81,8 +86,7 @@ def fetch_series(code, fuel, a, b, key):
                 mid=(a+b)//1800*900
                 return {**fetch_series(code,fuel,a,mid,key),**fetch_series(code,fuel,mid,b,key)}
             if exc.code == 429:
-                with gate:
-                    next_call = time.monotonic()+65
+                raise RatePaused() from None
             if attempt or exc.code in (400,401,403):
                 raise
         except Exception:
@@ -114,13 +118,16 @@ def totals(start, end, series):
     return days
 
 
-def build(folder, code, year, end, key):
+def build(folder, code, year, end, key, month=0):
     file = folder/f'{code}-{year}.json'
     cached = json.loads(file.read_text()) if file.exists() else {}
-    if cached.get('end') == str(end):
+    if not month and cached.get('end') == str(end) and (not cached.get('missing') or time.time()-file.stat().st_mtime<7*86400):
         return cached
     start = dt.date(year,1,1)
-    if cached.get('days'):
+    if month:
+        start=dt.date(year,month,1)
+        end=min(end,dt.date(year+month//12,month%12+1,1))
+    elif cached.get('days'):
         start = max(start,dt.date.fromisoformat(cached['end'])-dt.timedelta(days=2))
     a,b = midnight(start),midnight(end)
     series = {}
@@ -141,59 +148,98 @@ def build(folder, code, year, end, key):
             save(file,result)
             return result
         series[fuel]=values
-    result = dict(end=str(end),fuels=list(series),days={**cached.get('days',{}),**totals(start,end,series)})
+    days=cached.get('days',{}).copy()
+    for day,entry in totals(start,end,series).items():
+        if day not in days or entry[1]>=days[day][1]:
+            days[day]=entry
+    result = dict(end=cached['end'] if month else str(end),fuels=list(series),days=days)
     save(file,result)
     for part in folder.glob(f'{code}-{year}-*.part'):
         part.unlink()
     return result
 
 
-def main():
-    folder = account()/'.enerlyzer-preview'/'zones-v1'
-    folder.mkdir(mode=0o700,parents=True,exist_ok=True)
-    today = dt.datetime.now(BERLIN).date()
-    key = token()
-    # Multiple web workers can share one importer. Waiting readers receive
-    # each new zone as it lands, without duplicating its ENTSO-E requests.
-    sent = {}
-    def publish():
-        for file in folder.glob('*-20??.json'):
-            code,year=file.stem.rsplit('-',1)
-            if code in ZONES and year in ('2025','2026'):
-                stamp = file.stat().st_mtime_ns
-                if sent.get(file)!=stamp:
-                    print(json.dumps([int(year),code,json.loads(file.read_text())]),flush=True)
-                    sent[file]=stamp
-    publish()
+def tasks(folder,today,now,history):
+    due=[]
+    for year in (2026,2025):
+        end=min(today,dt.date(year+1,1,1))
+        if end<=dt.date(year,1,1):
+            continue
+        for code in ZONES:
+            name=f'{code}-{year}'
+            file=folder/(name+'.json')
+            row=json.loads(file.read_text()) if file.exists() else {}
+            # Check new days first. Revisit missing feeds weekly, including
+            # closed years. Rotate incomplete months independently.
+            if row.get('missing'):
+                if now-file.stat().st_mtime<7*86400:
+                    continue
+                month=0
+            elif row.get('end')!=str(end):
+                month=0
+            else:
+                bad={}
+                for day,(_,valid,total) in row.get('days',{}).items():
+                    if valid<total:
+                        m=int(day[:2])
+                        bad[m]=bad.get(m,0)+total-valid
+                for m,missing in bad.items():
+                    tag=f'{name}-{m}'
+                    if history.get(tag,0)<=now:
+                        due.append((2,-missing,tag,code,year,end,m))
+                continue
+            if history.get(name,0)<=now:
+                due.append((1 if not row.get('days') else 0,history.get(name,0),name,code,year,end,month))
+    return sorted(due)
+
+
+def batch(folder):
+    global deadline, remaining
     with (folder/'lock').open('a') as lock:
-        while True:
-            try:
-                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('V4 comparison already running')
+            return
+        state=folder/'queue.json'
+        history=json.loads(state.read_text()) if state.exists() else {}
+        today=dt.datetime.now(BERLIN).date()
+        jobs=tasks(folder,today,time.time(),history)
+        deadline=time.monotonic()+220
+        remaining=24
+        for _,_,tag,code,year,end,month in jobs[:4]:
+            if remaining<=0 or time.monotonic()>=deadline:
                 break
-            except BlockingIOError:
-                time.sleep(10)
-                publish()
-        publish()
-        jobs = {}
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            for code in sorted(ZONES,key=lambda c:c not in ('DE-LU','FR','ES','NL','PL','AT','BE')):
-                for year in (2026,2025):
-                    end = min(today,dt.date(year+1,1,1))
-                    if end<=dt.date(year,1,1):
-                        continue
-                    file = folder/f'{code}-{year}.json'
-                    if file.exists():
-                        old = json.loads(file.read_text())
-                        if old['end']==str(end):
-                            continue
-                    jobs[pool.submit(build,folder,code,year,end,key)] = (year,code)
-            for future in as_completed(jobs):
-                year,code = jobs[future]
-                try:
-                    row = future.result()
-                except Exception as exc:
-                    row = dict(error=type(exc).__name__,status=getattr(exc,'code',None))
-                print(json.dumps([year,code,row]),flush=True)
+            history[tag]=time.time()+1800
+            save(state,history)
+            try:
+                row=build(folder,code,year,end,token(),month)
+                if month:
+                    history[tag]=time.time()+7*86400
+                elif row.get('end')==str(end):
+                    history.pop(tag,None)
+                coverage=sum(day[1] for day in row.get('days',{}).values())
+                print(tag, row.get('missing','ok'),coverage)
+            except (RatePaused,BatchLimit) as exc:
+                print(tag,type(exc).__name__)
+                break
+            except Exception as exc:
+                print(tag,type(exc).__name__,getattr(exc,'code',0))
+            save(state,history)
+        print('V4 comparison',len(jobs),'queued at start,',24-remaining,'attempts')
+
+
+def main():
+    folder=account()/'.enerlyzer-preview'/'zones-v1'
+    folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if sys.argv[1:]==['--batch']:
+        batch(folder)
+        return
+    # Page loads only read published snapshots. They never start a backfill.
+    for file in folder.glob('*-20??.json'):
+        code,year=file.stem.rsplit('-',1)
+        if code in ZONES and year in ('2025','2026'):
+            print(json.dumps([int(year),code,json.loads(file.read_text())]))
 
 
 if __name__ == '__main__':
