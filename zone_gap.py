@@ -83,6 +83,10 @@ def fetch_series(code, fuel, a, b, key):
             if attempt or exc.code in (400,401,403):
                 raise
         except Exception:
+            # Large responses can time out. Retry as two shorter periods.
+            if b-a>100*86400:
+                mid=(a+b)//1800*900
+                return {**fetch_series(code,fuel,a,mid,key),**fetch_series(code,fuel,mid,b,key)}
             if attempt:
                 raise
         time.sleep(2)
@@ -118,7 +122,13 @@ def build(folder, code, year, end, key):
     a,b = midnight(start),midnight(end)
     series = {}
     for fuel in ['load','B16','B19']+(['B18'] if code in OFFSHORE else []):
-        values = fetch_series(code,fuel,a,b,key)
+        part = folder/f'{code}-{year}-{fuel}-{a}-{b}.part'
+        if part.exists():
+            values = {int(k):v for k,v in json.loads(part.read_text()).items()}
+        else:
+            values = fetch_series(code,fuel,a,b,key)
+            if values:
+                save(part,values)
         if not values:
             if fuel=='B18' and fuel not in cached.get('fuels',[]):
                 continue
@@ -130,6 +140,8 @@ def build(folder, code, year, end, key):
         series[fuel]=values
     result = dict(end=str(end),fuels=list(series),days={**cached.get('days',{}),**totals(start,end,series)})
     save(file,result)
+    for part in folder.glob(f'{code}-{year}-*.part'):
+        part.unlink()
     return result
 
 
@@ -138,10 +150,15 @@ def main():
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     today = dt.datetime.now(BERLIN).date()
     key = token()
+    # Serve existing snapshots immediately, even while another process imports.
+    for file in folder.glob('*-20??.json'):
+        code,year=file.stem.rsplit('-',1)
+        if code in ZONES and year in ('2025','2026'):
+            print(json.dumps([int(year),code,json.loads(file.read_text())]),flush=True)
     with (folder/'lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         jobs = {}
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=6) as pool:
             for code in sorted(ZONES,key=lambda c:c not in ('DE-LU','FR','ES','NL','PL','AT','BE')):
                 for year in (2026,2025):
                     end = min(today,dt.date(year+1,1,1))
