@@ -109,15 +109,16 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 </section>
 </div></div>
 <details id="peakNotes" class="box"><summary>Data &amp; method</summary>
-<p>ENTSO-E A65 load minus A75 wind and solar. ENTSO-E A68 totals for DE-LU on 1 January 2026 represent end-2025. January–November use linear interpolation between 1 January 2025 and 1 January 2026 in equal monthly steps. B25 storage power is a proxy for BESS. Energy assumes 2 h initially. Wind combines onshore and offshore. Scenario totals scale measured DE-LU generation relative to these defaults. The selected battery fleet is simulated once against demand minus solar and wind. All scenarios use the same local 2025 quarter-hours.</p>
+<p>ENTSO-E A65 load minus A75 wind and solar. ENTSO-E A68 totals for DE-LU on 1 January 2026 represent end-2025. January–November use linear interpolation between 1 January 2025 and 1 January 2026 in equal monthly steps. B25 storage power is a proxy for BESS. Energy assumes 2 h initially. Wind combines onshore and offshore. Unchanged solar and wind controls keep measured output. A changed total applies to all months. Each quarter-hour uses that month’s measured output divided by estimated month-end capacity, multiplied by the selected GW. The selected battery fleet is simulated once against demand minus solar and wind. All scenarios use the same local 2025 quarter-hours.</p>
 <p>Prices start at the observed day-ahead price. A monotone curve fitted to 2025 prices and residual load (3 GW bins, monthly adjustments) reprices changes in solar, wind and battery dispatch. Exceptional price discounts fade with higher demand and premia with lower demand over 6 GW. The curve is flat beyond its observed range.</p>
-<p>Additional fossil generation is limited by the sum of monthly maximum output per fuel (A75 B02–B08), capped per fuel by interpolated installed capacity (A68). This estimates available power. Actual generation remains feasible. Other generation and trade stay fixed except that wind and solar surplus can charge storage instead of being exported. Excess supply can spill. A shortfall means the scenario needs another source.</p>
-<p>Each day the fleet buys then sells in profitable blocks at changing marginal prices, including losses. Charging may use fossil headroom up to the daily maxima of fossil generation and residual load before storage. Sales are limited to positive residual demand and displaced fossil requirements. One cycle at most, with no overnight carry. Prices assume competitive dispatch with perfect hindsight.</p>
+<p>Additional fossil generation is limited by the sum of monthly maximum output per fuel (A75 B02–B08), capped per fuel by interpolated installed capacity (A68). This estimates available power. Actual generation remains feasible. The model subtracts the drop in residual demand after BESS from observed fossil output, down to zero. Rising demand uses any original wind and solar surplus before adding fossil generation. Other supply and net trade balance the rest. Excess supply can spill. A shortfall means the scenario needs another source.</p>
+<p>Each morning a seven-day trading heuristic matches purchases to later positive-price sales and can defer sales for higher prices. Only the first day is committed. The battery starts empty in January and carries energy across days and months. Both charging after losses and delivery are limited to one usable capacity per local day. The look-ahead uses historical data and ends on 31 December.</p>
+<p>Charging may use fossil headroom within daily pre-storage fossil and residual peaks. Discharge is limited to positive residual demand. A month shows part of the full-year run. Zoom changes the graph only.</p>
 <p>Backup capacity requirement compares the highest observed and modelled fossil output. Fossil displacement is actual minus modelled fossil energy and can be negative due to charging losses.</p>
 <p id="calibration"></p>
 </details></div>
 </main>
-<script src="/storage.js?v=merit1"></script>
+<script src="/storage.js?v=rolling7"></script>
 <script>
 const el=id=>document.getElementById(id);
 const formatter=new Intl.NumberFormat('en-GB',{maximumFractionDigits:1});
@@ -228,7 +229,7 @@ function startJob(job){
   if(worker){
     active=job;
     worker.postMessage({start:job.start,end:job.end,cfg:job.cfg});
-  }else job.done(scenario(peakValid.slice(job.start,job.end),job.cfg,market));
+  }else job.done(scenarioWindow(peakValid,job.cfg,market,job.start,job.end));
 }
 function setupDispatch(annual,demonstrated){
   market=calibrateMarket(peakValid,annual,demonstrated);
@@ -237,7 +238,7 @@ function setupDispatch(annual,demonstrated){
   if(v.n)el('calibration').textContent='Price fit · days 15–21 withheld each month · mean absolute error '+gw(v.mae)+' €/MWh vs '+gw(v.reference)+' €/MWh for monthly means.';
   if(typeof Worker==='undefined')return;
   try{
-    worker=new Worker('/storage.js?v=merit1');
+    worker=new Worker('/storage.js?v=rolling7');
     worker.onmessage=({data})=>{
       const job=active;active=null;
       if(queued){const next=queued;queued=null;startJob(next)}
@@ -324,10 +325,13 @@ function updateTimeline(){
           footer:items=>{
             const x=focusSlots[items[0]?.dataIndex];
             if(!x||x.missing)return '';
-            const delta=peakResult.profile[x.index-peakResult.start]-x.residual;
+            const i=x.index-peakResult.start;
             const flow=peakResult.net[x.index-peakResult.start]-peakResult.profile[x.index-peakResult.start];
             const action=Math.abs(flow)<1e-8?'BESS idle':(flow>0?'↑ Charging   +':'↓ Discharging   −')+gw(Math.abs(flow))+' GW';
-            return [Number.isFinite(x.price)?'Day-ahead '+gw(x.price)+' → model '+gw(peakResult.price[x.index-peakResult.start])+' €/MWh':'Price unavailable','Wind & solar impact   '+(delta>0?'+':'')+gw(delta)+' GW',action];
+            return ['Demand   '+gw(x.residual+x.solar+x.wind)+' GW',
+              'Solar   '+gw(x.solar)+' → '+gw(peakResult.solar[i])+' GW',
+              'Wind   '+gw(x.wind)+' → '+gw(peakResult.wind[i])+' GW',action,
+              Number.isFinite(x.price)?'Day-ahead '+gw(x.price)+' → model '+gw(peakResult.price[x.index-peakResult.start])+' €/MWh':'Price unavailable'];
           }
         }}},
       scales:{
@@ -393,6 +397,10 @@ async function loadYear(){
     setFleet();
     if(link.get('battery')==='400x10'){el('power').value='400';el('capacity').value='4000'}
     if(link.get('battery')==='500x750'){el('power').value='500';el('capacity').value='750'}
+    if(link.get('scenario')==='november'&&el('month').value==='11'){
+      el('solar').value='430.08';el('wind').value='353.81';
+      el('power').value='364.41';el('capacity').value='3834.75';
+    }
     const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',month:'2-digit',day:'2-digit'});
     data=yearRows(input.rows);
     for(let i=0;i<data.length;i+=4){
