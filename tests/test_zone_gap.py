@@ -45,3 +45,53 @@ class ZoneGap(unittest.TestCase):
             values=gap.fetch_series('DK1','load',0,18000000,'test')
             self.assertEqual(values,{0:7,9000000:8})
             self.assertEqual(fetch.call_args_list[1].args[2],fetch.call_args_list[2].args[1])
+
+    def test_shared_rate_gate_and_cooldown(self):
+        import residual
+        clock=[1000.]
+        def sleep(seconds):
+            clock[0]+=seconds
+        with tempfile.TemporaryDirectory() as root, patch.object(residual,'account',return_value=Path(root)), patch('time.time',side_effect=lambda:clock[0]), patch('time.sleep',side_effect=sleep):
+            for _ in range(61):
+                residual.request_gate()
+            self.assertGreater(clock[0],1060)
+            residual.request_gate(610)
+            clock[0]+=600
+            with self.assertRaises(residual.RatePaused):
+                # Ten seconds left on the shared pause.
+                residual.request_gate()
+            clock[0]+=10
+            residual.request_gate()
+
+    def test_repair_keeps_year_end_and_better_days(self):
+        with tempfile.TemporaryDirectory() as root:
+            data={'days':{'01-01':[50,96,96],'01-02':[0,0,96],'12-01':[5,96,96]},'end':'2026-01-01','fuels':['load','B16','B19']}
+            gap.save(Path(root)/'AT-2025.json',data)
+            def read(code,fuel,a,b,key):
+                return dict.fromkeys(range(a+86400,b,900),4000 if fuel=='load' else 1000)
+            with patch.object(gap,'fetch_series',side_effect=read):
+                result=gap.build(Path(root),'AT',2025,dt.date(2026,1,1),'test',1)
+                self.assertEqual(result['end'],'2026-01-01')
+                self.assertEqual(result['days']['01-01'],[50,96,96])
+                self.assertEqual(result['days']['01-02'],[48,96,96])
+                self.assertEqual(result['days']['12-01'],[5,96,96])
+
+    def test_snapshot_never_requests_a_token_or_calls_entsoe(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(gap,'account',return_value=Path(root)), patch.object(gap,'token') as key, patch.object(gap,'download') as fetch, patch('sys.argv',['zone_gap.py','--snapshot']):
+            gap.main()
+            key.assert_not_called()
+            fetch.assert_not_called()
+
+    def test_batch_is_bounded_and_skips_overlapping_job(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as root, patch.object(gap,'token',return_value='test'), patch.object(gap,'build',return_value={'days':{}}) as build, patch('builtins.print'):
+            folder=Path(root)
+            with (folder/'lock').open('a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                gap.batch(folder)
+                build.assert_not_called()
+            gap.batch(folder)
+            self.assertEqual(build.call_count,4)
+            first=build.call_args_list[0].args[1:3]
+            gap.batch(folder)
+            self.assertNotIn(first,[c.args[1:3] for c in build.call_args_list[4:]])
