@@ -89,6 +89,9 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.equal(nodes.backupBefore.textContent,'10.00 GW');
   assert.equal(+nodes.capacity.value,40);
   assert.match(nodes.source.textContent,/1 Jan 2026/);
+  assert.equal(+nodes.offline.value,33);
+  assert.match(nodes.online.textContent,/67% of the installed fleet available for day-ahead trading/);
+  assert.equal(nodes.availablePower.textContent,'13.4 GW / 26.8 GWh available');
   nodes.capacity.value='80';
   for(const [offline,online] of [
     [20,'16 GW / 64 GWh available'],
@@ -96,7 +99,8 @@ test('dashboard renders, updates controls and switches from annual to daily tota
     [0,'20 GW / 80 GWh available']
   ]){
     nodes.offline.value=String(offline);nodes.offline.oninput();pending.shift()();
-    assert.equal(nodes.online.textContent,online);
+    assert.equal(nodes.availablePower.textContent,online);
+    assert.ok(nodes.online.textContent.startsWith((100-offline)+'%'));
     assert.equal(nodes.backupBefore.textContent,'10.00 GW');
     assert.equal(nodes.backupAfter.textContent,nodes.yearPeak.textContent);
     if(offline===100)assert.equal(nodes.backupAfter.textContent,'10.00 GW');
@@ -151,10 +155,11 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.match(nodes.remaining.textContent,/GWh/);
   nodes.threshold.value='9';nodes.threshold.oninput();
   assert.match(nodes.thresholdHours.textContent,/ h$/);
-  nodes.largeCase.onclick();
-  assert.equal(nodes.duration.textContent,'10 h at rated power');
-  assert.equal(nodes.online.textContent,'400 GW / 4,000 GWh available');
+  assert.doesNotMatch(html,/largeCase|400 GW × 10 h|Offline units/);
+  nodes.offline.value='0';
   nodes.reset.onclick();
+  assert.equal(+nodes.offline.value,33);
+  assert.equal(nodes.availablePower.textContent,'13.4 GW / 26.8 GWh available');
   nodes.month.value='3';nodes.month.onchange();
   assert.equal(t.labels.length,743*4);
   nodes.month.value='10';nodes.month.onchange();
