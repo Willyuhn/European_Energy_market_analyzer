@@ -214,7 +214,7 @@ function prepareComparison(){
   importing=true;
   lastImport=date;
   const child=execFile('python3',[path.join(__dirname,'zone_gap.py')],
-    {timeout:1500000,maxBuffer:6000000,env:{HOME:process.env.HOME,PATH:process.env.PATH}});
+    {timeout:2700000,maxBuffer:6000000,env:{HOME:process.env.HOME,PATH:process.env.PATH}});
   let completed=0;
   require('node:readline').createInterface({input:child.stdout}).on('line',line=>{
     try{
@@ -222,8 +222,9 @@ function prepareComparison(){
       if(!record.error||!comparison[year][zone])comparison[year][zone]=record;
       const days=Object.values(record.days||{});
       const valid=days.reduce((a,d)=>a+d[1],0);
-      if(record.error||record.missing||!valid||zone==='DE-LU'||++completed%10===0)
-        console.log('V4 zones',year,zone,record.error||record.missing||'ok',record.status||valid,days.length);
+      const expected=days.reduce((a,d)=>a+d[2],0);
+      if(record.error||record.missing||!valid||valid<.99*expected||zone==='DE-LU'||++completed%10===0)
+        console.log('V4 zones',year,zone,record.error||record.missing||'ok',record.status||valid,expected);
     }catch{console.warn('V4 zones invalid record')}
   });
   child.on('error',()=>{importing=false});
