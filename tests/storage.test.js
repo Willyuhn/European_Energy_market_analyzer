@@ -146,7 +146,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   nodes.month.value='all';nodes.reset.onclick();
   assert.ok(plots.durationCurve);
   assert.equal(nodes.timePanel.hidden,true);
-  assert.match(nodes.peakFlow.innerHTML,/Delivered/);
+  assert.doesNotMatch(html,/peakFlow|Avg\. buy|Avg\. sell/);
   assert.match(nodes.totalSaving.textContent,/GWh/);
   assert.match(nodes.remaining.textContent,/GWh/);
   nodes.threshold.value='9';nodes.threshold.oninput();
