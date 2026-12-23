@@ -149,13 +149,16 @@ function priceGrid(rows){
   }
   return {start:start/1000,values};
 }
-function databaseOptions(){
+function configPath(){
   const roots=[require('node:os').userInfo().homedir,process.env.HOME];
   for(let dir=__dirname;dir!==path.dirname(dir);dir=path.dirname(dir))roots.push(dir);
   const file=roots.filter(Boolean).map(d=>path.join(d,'enerlyzer-etl','.env')).find(f=>fs.existsSync(f));
   if(!file)throw Error('configuration');
+  return file;
+}
+function databaseOptions(){
   const db={};
-  for(const line of fs.readFileSync(file,'utf8').split(/\r?\n/)){
+  for(const line of fs.readFileSync(configPath(),'utf8').split(/\r?\n/)){
     const match=line.match(/^\s*(?:export\s+)?DB_(HOST|PORT|USER|PASSWORD|NAME)\s*=\s*(.*?)\s*$/);
     if(match)db[match[1]]=match[2].replace(/^(['"])(.*)\1$/,'$2');
   }
@@ -456,7 +459,22 @@ async function publishGap(){
   }finally{await conn.end()}
 }
 async function syncGap(){
-  try{return await publishGap()}catch(e){console.warn('V4 gap deferred',e.code||'validation');return false}
+  try{
+    const folder=path.join(path.dirname(path.dirname(configPath())),'.enerlyzer-preview','zones-v1');
+    const marker=path.join(folder,'mysql-sync-v2');
+    const started=new Date();
+    const previous=await fs.promises.stat(marker).catch(()=>null);
+    if(previous){
+      const files=(await fs.promises.readdir(folder)).filter(f=>/-202[56][.]json$/.test(f));
+      const info=await Promise.all(files.map(f=>fs.promises.stat(path.join(folder,f))));
+      if(info.length&&info.every(f=>f.mtimeMs<=previous.mtimeMs))return true;
+    }
+    refreshAt=0;
+    if(!await publishGap())return false;
+    await fs.promises.writeFile(marker,'ok');
+    await fs.promises.utimes(marker,started,started);
+    return true;
+  }catch(e){console.warn('V4 gap deferred',e.code||'validation');return false}
 }
 
 // Hostinger loads the entry point via require(). Only the Node test runner skips binding.
