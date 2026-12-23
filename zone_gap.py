@@ -199,15 +199,21 @@ def publish_mysql(folder):
     import shutil
     node=shutil.which("node")
     script=Path(__file__).resolve().with_name('preview.js')
-    if not node or not script.is_file() or 'GAP_PUBLISH_CLI' not in script.read_text():
-        print('V4 gap publication deferred to application')
-        return False
-    try:
-        job=subprocess.run([node,str(script),'--publish-gap'],timeout=70,stderr=subprocess.DEVNULL)
-        return job.returncode==0
-    except (OSError,subprocess.TimeoutExpired):
-        print('V4 gap publication deferred to application')
-        return False
+    if node and script.is_file() and 'GAP_PUBLISH_CLI' in script.read_text():
+        try:
+            job=subprocess.run([node,str(script),'--publish-gap'],timeout=70,stderr=subprocess.DEVNULL)
+            if job.returncode==0:
+                return
+        except (OSError,subprocess.TimeoutExpired):
+            pass
+    # Some Hostinger cron environments do not include Node on PATH.
+    # Wake the V4 web worker only after an update. No token, data or
+    # database credentials are sent. Only the DB writer marks success.
+    import urllib.request
+    from residual import NoRedirect
+    request=urllib.request.Request('https://test.enerlyzer.org/',method='HEAD')
+    with urllib.request.build_opener(NoRedirect()).open(request,timeout=25) as response:
+        print('V4 worker wake',response.status)
 
 
 def batch(folder):
@@ -219,14 +225,6 @@ def batch(folder):
             print('V4 comparison already running')
             return
         marker=folder/'mysql-sync-v2'
-        def sync():
-            try:
-                if publish_mysql(folder):
-                    marker.touch()
-            except Exception as exc:
-                print('V4 publish deferred',type(exc).__name__)
-        if not marker.exists() or any(p.stat().st_mtime>marker.stat().st_mtime for p in folder.glob('*-20??.json')):
-            sync()
         state=folder/'queue.json'
         history=json.loads(state.read_text()) if state.exists() else {}
         today=dt.datetime.now(BERLIN).date()
@@ -252,8 +250,11 @@ def batch(folder):
             except Exception as exc:
                 print(tag,type(exc).__name__,getattr(exc,'code',0))
             save(state,history)
-        if marker.exists() and any(p.stat().st_mtime>marker.stat().st_mtime for p in folder.glob('*-20??.json')):
-            sync()
+        if not marker.exists() or any(p.stat().st_mtime>marker.stat().st_mtime for p in folder.glob('*-20??.json')):
+            try:
+                publish_mysql(folder)
+            except Exception as exc:
+                print('V4 publish deferred',type(exc).__name__)
         print('V4 comparison',len(jobs),'queued at start,',24-remaining,'attempts')
 
 
