@@ -275,6 +275,12 @@
       <section id="view-methodology" class="view">
         <div class="page">
           <h2>How we calculate the metrics</h2>
+          <div class="method-card">
+            <h3>Residual load gap</h3>
+            <p>We add up demand left after wind and solar in each bidding zone. Surplus in one interval does not offset demand in another.</p>
+            <div class="formula">Gap (GWh) = Σ max(0, load − wind − solar) × 0.25 / 1,000</div>
+            <p>ENTSO-E actual load and generation in megawatts use a common 15-minute grid and Berlin calendar days. The current year runs through yesterday. Each bar requires at least 99% coverage. Missing intervals contribute no estimate.</p>
+          </div>
 
           <div class="method-card">
             <h3>Negative price hours</h3>
@@ -659,9 +665,10 @@
           if(data.year!==+year||!data.zones)throw Error();
           const {labels,values,codes,last}=gapSeries(data.zones,zone,month,year);
           const any=values.some(Number.isFinite);
-          const partial=last&&last!=="12-31"&&month==="all";
+          const partial=last&&(month==="all"?last!=="12-31":+last.slice(3)<new Date(+year,+month,0).getDate());
           const until=partial?" · to "+Number(last.slice(3))+" "+MONTHS[+last.slice(0,2)-1]:"";
-          note.textContent=any?(codes?" · "+codes.length+" zones":"")+until:(data.pending?"Preparing…":"No matching data");
+          note.textContent=any?(codes?" · "+codes.length+(codes.length===1?" zone":" zones"):"")+until:(data.pending?"Preparing…":"No matching data");
+          if(data.pending&&any)note.textContent+=" · updating";
           if(any){
             upsertChart(3,labels,values);
             const canvas=$("c4"),chart=charts[3];
