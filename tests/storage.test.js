@@ -83,18 +83,15 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   await require('node:vm').runInNewContext(js,context);
   assert.equal(nodes.status.textContent,'ENTSO-E · DE-LU · 2025');
   assert.doesNotMatch(html,/id="mode"|Stored at start|Average stored energy/);
-  assert.equal(plots.peakCurve.data.datasets.length,4);
-  assert.equal(plots.peakProfile.data.labels.length,12);
   assert.doesNotMatch(html,/Gross trading margin|id="peakCards"|id="bessSaving"/);
   assert.equal(nodes.backupBefore.textContent,'10.00 GW');
-  assert.match(nodes.bandRows.innerHTML,/20–30/);
   assert.equal(+nodes.capacity.value,40);
   assert.match(nodes.source.textContent,/1 Jan 2026/);
   nodes.capacity.value='80';
-  for(const [offline,peak,delta,online] of [
-    [20,44,16,'16 GW / 64 GWh available'],
-    [100,60,0,'0 GW / 0 GWh available'],
-    [0,40,20,'20 GW / 80 GWh available']
+  for(const [offline,delta,online] of [
+    [20,16,'16 GW / 64 GWh available'],
+    [100,0,'0 GW / 0 GWh available'],
+    [0,20,'20 GW / 80 GWh available']
   ]){
     nodes.offline.value=String(offline);nodes.offline.oninput();pending.shift()();
     assert.equal(nodes.online.textContent,online);
@@ -102,18 +99,17 @@ test('dashboard renders, updates controls and switches from annual to daily tota
     assert.equal(nodes.backupAfter.textContent,nodes.yearPeak.textContent);
     if(offline===100)assert.equal(nodes.backupAfter.textContent,'10.00 GW');
     assert.equal(nodes.computed.textContent,delta*5+'%');
-    assert.equal(plots.peakCurve.data.datasets[2].data[0].y,peak);
-    assert.equal(plots.peakProfile.data.datasets[1].data[0],peak);
   }
   const old=nodes.backupAfter.textContent;
   nodes.rating.value='65';nodes.rating.oninput();
   assert.equal(nodes.factor.value,'65%');
   assert.equal(nodes.backupAfter.textContent,old);
   nodes.month.value='2';nodes.month.onchange();
-  assert.equal(plots.peakProfile.data.labels.length,28);
+  assert.deepEqual(Object.keys(plots).sort(),['durationCurve','timeline']);
+  assert.doesNotMatch(html,/pricePlot|peakCurve|peakProfile|bandMode|#bands|bandRows/);
+  assert.equal(nodes.timePanel.hidden,false);
   const t=plots.timeline.data;
   assert.equal(t.labels.length,28*96);
-  assert.equal(plots.pricePlot.data.datasets[0].data[49],120);
   assert.equal(t.datasets[2].fill.target,1);
   assert.notEqual(t.datasets[2].fill.above,t.datasets[2].fill.below);
   assert.equal(t.datasets[1].fill,0);
@@ -143,12 +139,12 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   }
   nodes.month.value='2';nodes.month.onchange();
   assert.equal(t.labels.length,28*96);
-  nodes.bandMode.value='full';nodes.bandMode.onchange();
-  assert.match(nodes.bandRows.innerHTML,/672 h/);
   nodes.power.value='0';nodes.power.onchange();
   assert.equal(nodes.computed.textContent,'—');
   nodes.month.value='all';nodes.reset.onclick();
   assert.ok(plots.durationCurve);
+  assert.equal(nodes.timePanel.hidden,true);
+  assert.match(nodes.peakFlow.innerHTML,/Delivered/);
   assert.match(nodes.totalSaving.textContent,/GWh/);
   assert.match(nodes.remaining.textContent,/GWh/);
   nodes.threshold.value='9';nodes.threshold.oninput();
