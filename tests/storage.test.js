@@ -66,6 +66,8 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   rows[31*96+48]=[50000,12000,8000,500,10000];
   rows[80]=[80000,20000,0,500,10000];
   rows[31*96-1]=[0,20000,0,0,0];
+  const prices=Array(35040).fill(100);
+  prices[80]=120;prices[31*96+49]=120;
   const context={...engine,setTimeout:fn=>{fn();return 1},clearTimeout(){},
     URLSearchParams,location:{search:'?metric=residual'},
     requestAnimationFrame:fn=>pending.push(fn),
@@ -74,7 +76,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
       constructor(node,config){assert.equal(node.tag,'canvas'); plots[node.id]=this;this.data=config.data}
       update(){}
     },
-    fetch:async url=>({ok:true,json:async()=>url==='/api/operating-year'?{year:2025,start:Date.UTC(2024,11,31,23)/1000,rows}:url==='/api/capacity'?{
+    fetch:async url=>({ok:true,json:async()=>url==='/api/operating-year?prices=1'?{year:2025,prices,start:Date.UTC(2024,11,31,23)/1000,rows}:url==='/api/capacity'?{
       2025:{B16:100000,B18:10000,B19:70000},2026:{B16:110000,B18:11000,B19:75000,B25:14000}
     }:null})
   };
@@ -106,6 +108,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.equal(plots.peakProfile.data.labels.length,28);
   const t=plots.timeline.data;
   assert.equal(t.labels.length,28*96);
+  assert.equal(plots.pricePlot.data.datasets[0].data[49],120);
   assert.equal(t.datasets[2].fill.target,1);
   assert.notEqual(t.datasets[2].fill.above,t.datasets[2].fill.below);
   assert.equal(t.datasets[1].fill,0);
@@ -304,4 +307,42 @@ test('fossil balance counts charging, surplus absorption and bounded displacemen
   assert.equal(engine.fossilEstimate({...r,gap:-5},13),6);
   assert.equal(engine.fossilEstimate({...r,fossil:1},0),0);
   assert.equal(engine.fossilEstimate({...r,gap:null},0),null);
+});
+
+test('day-ahead arbitrage respects chronology, efficiency, missing and negative prices',()=>{
+  const run=(prices,eff=.9)=>engine.priceDispatch(prices.map(()=>10),prices.map(price=>({price,day:1})),4,1,eff);
+  assert.deepEqual([...run([100,105]).net],[10,10]);
+  assert.deepEqual([...run([200,10]).net],[10,10]);
+  assert.deepEqual([...run([null,200]).net],[10,10]);
+  const r=run([-30,120]);
+  assert.deepEqual([...r.net],[14,6.4]);
+  assert.ok(Math.abs(r.cash[0]+r.cash[1]-138000)<1e-6);
+  assert.deepEqual([...run([0,0,120],1).net],[12,12,6]);
+  assert.deepEqual([...run([10,90,0,50],1).net],[14,6,10,10]);
+});
+test('price dispatch is independent of residual load and respects one daily cycle',()=>{
+  const rows=Array.from({length:35040},(_,i)=>({day:Math.floor(i/96),price:45+85*Math.sin(i/8)}));
+  for(const [p,c,e] of [[20,80,.92],[400,4000,.92],[5,1,.6],[0,2,1]]){
+    const r=engine.priceDispatch(rows.map(()=>10),rows,p,c,e);
+    let sum=0;
+    for(let i=0;i<rows.length;i++){
+      const delta=r.net[i]-10;
+      assert.ok(Math.abs(delta)<=p+1e-8);
+      assert.ok(r.soc[i]>=-1e-7&&r.soc[i]<=c+1e-7);
+      sum+=Math.max(0,-delta)/4;
+      if(i%96===95){
+        assert.ok(sum<=c+1e-7&&Math.abs(r.soc[i+1])<1e-7);
+        sum=0;
+      }
+    }
+  }
+});
+test('DE-LU grid uses UTC timestamps, preserves zero and leaves price gaps empty',()=>{
+  const {priceGrid}=require('../preview.js');
+  const grid=priceGrid([
+    {dt:'2024-12-31 23:00:00',price:'-14.4',res:'PT60M'},
+    {dt:'2024-12-31 23:15:00',price:'0',res:'PT15M'},
+    {dt:'2025-01-01 00:00:00',price:null,res:'PT15M'},
+    {dt:'2025-01-01 00:30:00',price:'42.01',res:'PT15M'}]);
+  assert.deepEqual(grid.values.slice(0,7),[-14.4,0,-14.4,-14.4,null,null,42.01]);
 });
