@@ -124,8 +124,12 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.equal(t.datasets[1].data[48],10);
   assert.equal(t.datasets[0].data[48],30);
   nodes.solar.value='100';nodes.solar.oninput();pending.shift()();
-  assert.ok(t.datasets[2].data[48]>22);
-  assert.ok(t.datasets[2].data[49]<30);
+  assert.equal(t.datasets[2].data[48],22);
+  assert.equal(t.datasets[2].data[49],30);
+  nodes.wind.value='400';nodes.wind.oninput();pending.shift()();
+  assert.equal(t.datasets[1].data[48],-2);
+  assert.equal(t.datasets[2].data[48],0);
+  assert.ok(Math.abs(t.datasets[2].data[49]-28.16)<1e-8);
   nodes.reset.onclick();
   for(const [month,day,count] of [['3','30',92],['10','26',100]]){
     nodes.month.value=month;nodes.month.onchange();
@@ -332,23 +336,33 @@ test('fossil balance counts charging, surplus absorption and bounded displacemen
 });
 
 test('day-ahead arbitrage respects chronology, efficiency, missing and negative prices',()=>{
-  const run=(prices,eff=.9)=>engine.priceDispatch(prices.map(()=>10),prices.map(price=>({price,day:1})),4,1,eff);
-  assert.deepEqual([...run([100,105]).net],[10,10]);
-  assert.deepEqual([...run([200,10]).net],[10,10]);
-  assert.deepEqual([...run([null,200]).net],[10,10]);
+  const run=(prices,eff=.9,load=[-10,10])=>engine.priceDispatch(load,prices.map(price=>({price,day:1})),4,1,eff);
+  for(const prices of [[100,105],[200,10],[null,200],[-30,null]])
+    assert.deepEqual([...run(prices).net],[-10,10]);
   const r=run([-30,120]);
-  assert.deepEqual([...r.net],[14,6.4]);
+  assert.deepEqual([...r.net],[-6,6.4]);
   assert.ok(Math.abs(r.cash[0]+r.cash[1]-138000)<1e-6);
-  assert.deepEqual([...run([0,0,120],1).net],[12,12,6]);
-  assert.deepEqual([...run([10,90,0,50],1).net],[14,6,10,10]);
+  assert.deepEqual([...run([0,0,120],1,[-10,-10,10]).net],[-8,-8,6]);
+  assert.deepEqual([...run([10,90,0,50],1,[-10,10,-10,10]).net],[-6,6,-10,10]);
 });
-test('price dispatch is independent of residual load and respects one daily cycle',()=>{
+test('500 GW cannot charge from positive load or cross zero even at negative prices',()=>{
+  const run=(load,prices,c=5000)=>engine.priceDispatch(load,prices.map(price=>({price,day:1})),500,c,1);
+  assert.deepEqual([...run([10,0,50],[-90,-50,120]).net],[10,0,50]);
+  assert.deepEqual([...run([1,-3,-9,40],[-200,0,0,80]).net],[1,0,0,28]);
+  assert.deepEqual([...run([-3,-9,40],[0,0,80],1.5).net],[-1.5,-4.5,34]);
+  assert.deepEqual([...run([-2,-7,40],[5,-5,80],1).net],[-2,-3,36]);
+});
+test('price dispatch respects quarter-hourly surplus, power, losses and one daily cycle',()=>{
   const rows=Array.from({length:35040},(_,i)=>({day:Math.floor(i/96),price:45+85*Math.sin(i/8)}));
-  for(const [p,c,e] of [[20,80,.92],[400,4000,.92],[5,1,.6],[0,2,1]]){
-    const r=engine.priceDispatch(rows.map(()=>10),rows,p,c,e);
+  for(const [p,c,e] of [[500,750,.92],[20,80,.92],[400,4000,.92],[5,1,.6],[0,2,1]]){
+    const load=rows.map((_,i)=>20+65*Math.cos(i/15));
+    const r=engine.priceDispatch(load,rows,p,c,e);
+    assert.ok(r.peak<=r.before);
     let sum=0;
     for(let i=0;i<rows.length;i++){
-      const delta=r.net[i]-10;
+      const delta=r.net[i]-load[i];
+      if(delta>0)assert.ok(load[i]<0&&r.net[i]<=0);
+      assert.ok(Math.abs(r.soc[i+1]-r.soc[i]-delta*(delta>0?e:1)/4)<1e-7);
       assert.ok(Math.abs(delta)<=p+1e-8);
       assert.ok(r.soc[i]>=-1e-7&&r.soc[i]<=c+1e-7);
       sum+=Math.max(0,-delta)/4;
@@ -367,4 +381,21 @@ test('DE-LU grid uses UTC timestamps, preserves zero and leaves price gaps empty
     {dt:'2025-01-01 00:00:00',price:null,res:'PT15M'},
     {dt:'2025-01-01 00:30:00',price:'42.01',res:'PT15M'}]);
   assert.deepEqual(grid.values.slice(0,7),[-14.4,0,-14.4,-14.4,null,null,42.01]);
+});
+
+test('500 GW / 750 GWh buys only the 30 GW surplus and sells at the highest later price',()=>{
+  const profile=[15,-30,20,45];
+  const slots=[-200,-10,50,150].map(price=>({day:1,month:6,price}));
+  const r=engine.priceDispatch(profile,slots,500,750,.92);
+  assert.deepEqual([...r.net].slice(0,3),[15,0,20]);
+  assert.ok(Math.abs(r.net[3]-17.4)<1e-8);
+  assert.ok(Math.abs(r.soc[2]-6.9)<1e-8);
+  for(const [i,residual] of profile.entries()){
+    const row={residual,gap:residual-4,fossil:Math.max(0,residual-4)};
+    assert.ok(engine.fossilEstimate(row,r.net[i])<=row.fossil);
+  }
+  slots[2].price=160;
+  const shifted=engine.priceDispatch([15,-30,40,45],slots,500,750,.92);
+  assert.ok(Math.abs(shifted.net[2]-12.4)<1e-8);
+  assert.equal(shifted.net[3],45);
 });
