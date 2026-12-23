@@ -113,7 +113,7 @@ def capacity(xml, year):
     result = {}
     for ts in root.findall(".//TimeSeries"):
         code = ts.findtext("MktPSRType/psrType")
-        if code not in ("B16", "B18", "B19", "B25"):
+        if code not in ("B02", "B03", "B04", "B05", "B06", "B07", "B08", "B16", "B18", "B19", "B25"):
             continue
         if ts.findtext("inBiddingZone_Domain.mRID") != ZONE or ts.findtext("quantity_Measure_Unit.name") != "MAW":
             continue
@@ -133,7 +133,7 @@ def annual():
     folder = account() / ".enerlyzer-preview"
     folder.mkdir(mode=0o700, exist_ok=True)
     def retrieve(year):
-        file = folder / f"net-mw-{year}.json"
+        file = folder / f"net-fleet-mw-{year}.json"
         try:
             if file.is_file():
                 return json.loads(file.read_text())
@@ -144,6 +144,9 @@ def annual():
             temp.replace(file)
             return row
         except Exception as exc:
+            previous = folder / f"net-mw-{year}.json"
+            if previous.is_file():
+                return json.loads(previous.read_text())
             return {"error":type(exc).__name__}
     with ThreadPoolExecutor(max_workers=2) as pool:
         return json.dumps(dict(zip([2025,2026],pool.map(retrieve,[2025,2026]))))
