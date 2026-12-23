@@ -85,7 +85,8 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.doesNotMatch(html,/id="mode"|Stored at start|Average stored energy/);
   assert.equal(plots.peakCurve.data.datasets.length,4);
   assert.equal(plots.peakProfile.data.labels.length,12);
-  assert.equal(nodes.peakHistory.textContent,'60.00 GW');
+  assert.doesNotMatch(html,/Gross trading margin|id="peakCards"|id="bessSaving"/);
+  assert.equal(nodes.backupBefore.textContent,'10.00 GW');
   assert.match(nodes.bandRows.innerHTML,/20–30/);
   assert.equal(+nodes.capacity.value,40);
   assert.match(nodes.source.textContent,/1 Jan 2026/);
@@ -97,16 +98,17 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   ]){
     nodes.offline.value=String(offline);nodes.offline.oninput();pending.shift()();
     assert.equal(nodes.online.textContent,online);
-    assert.equal(nodes.peakLeft.textContent,peak+'.00 GW');
-    assert.equal(nodes.peakDelta.textContent,delta+'.00 GW');
+    assert.equal(nodes.backupBefore.textContent,'10.00 GW');
+    assert.equal(nodes.backupAfter.textContent,nodes.yearPeak.textContent);
+    if(offline===100)assert.equal(nodes.backupAfter.textContent,'10.00 GW');
     assert.equal(nodes.computed.textContent,delta*5+'%');
     assert.equal(plots.peakCurve.data.datasets[2].data[0].y,peak);
     assert.equal(plots.peakProfile.data.datasets[1].data[0],peak);
   }
-  const old=nodes.peakLeft.textContent;
+  const old=nodes.backupAfter.textContent;
   nodes.rating.value='65';nodes.rating.oninput();
   assert.equal(nodes.factor.value,'65%');
-  assert.equal(nodes.peakLeft.textContent,old);
+  assert.equal(nodes.backupAfter.textContent,old);
   nodes.month.value='2';nodes.month.onchange();
   assert.equal(plots.peakProfile.data.labels.length,28);
   const t=plots.timeline.data;
@@ -147,8 +149,8 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.equal(nodes.computed.textContent,'—');
   nodes.month.value='all';nodes.reset.onclick();
   assert.ok(plots.durationCurve);
-  assert.match(nodes.bessSaving.textContent,/GWh/);
-  assert.equal(nodes.totalSaving.textContent,nodes.bessSaving.textContent);
+  assert.match(nodes.totalSaving.textContent,/GWh/);
+  assert.match(nodes.remaining.textContent,/GWh/);
   nodes.threshold.value='9';nodes.threshold.oninput();
   assert.match(nodes.thresholdHours.textContent,/ h$/);
   nodes.largeCase.onclick();
@@ -191,6 +193,19 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.deepEqual(values(),[95.49,74.88,12.52,25.04]);
   nodes.month.value='12';nodes.month.onchange();
   assert.deepEqual(values(),[104.03,77.15,14.03,28.06]);
+  const draw=(rows,net)=>context.renderFossil(rows,{net},'Jun 2025');
+  const input=[{index:0,fossil:20,residual:70,gap:50},{index:1,fossil:8,residual:30,gap:25},
+    {index:2,fossil:99,residual:100,gap:null}];
+  draw(input,[55,34,100]);
+  assert.equal(nodes.backupBefore.textContent,'20.00 GW');
+  assert.equal(nodes.backupAfter.textContent,'12.00 GW');
+  assert.equal(nodes.totalSaving.textContent,'2.8 GWh');
+  assert.equal(nodes.remaining.textContent,'4.3 GWh');
+  draw(input,[80,30,100]);
+  assert.equal(nodes.totalSaving.textContent,'-2.5 GWh');
+  assert.equal(nodes.backupAfter.textContent,'30.00 GW');
+  draw([],[]);
+  for(const id of ['backupBefore','backupAfter','totalSaving','remaining'])assert.equal(nodes[id].textContent,'—');
 });
 
 test('incomplete reservoir generation does not invent charge or erase fossil output',()=>{
