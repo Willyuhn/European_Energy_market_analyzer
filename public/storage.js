@@ -404,7 +404,12 @@ function calibrateMarket(slots,annual,demonstrated){
     }
   }
   const curve=fitStack(rows);
-  return {limits,curve,validation:{n,mae:n?error/n:null,reference:n?reference/n:null}};
+  const start=fleet(annual?.[2025]),end=fleet(annual?.[2026]),monthly={};
+  if(start&&end)for(let m=1;m<=12;m++){
+    const scale=k=>+(start[k]+(end[k]-start[k])*m/12).toFixed(2);
+    monthly[m]={solar:scale('solar'),wind:scale('wind')};
+  }
+  return {limits,curve,monthly,validation:{n,mae:n?error/n:null,reference:n?reference/n:null}};
 }
 
 // Anchor the stack at the observed DA clearing point. On moving into
@@ -421,13 +426,94 @@ function marginalPrice(curve,row,q){
 // Keep other output and trade fixed except that local wind/solar surplus
 // may be absorbed instead of exported. Never count that energy twice.
 function thermalNeed(x,residual){
-  return Math.max(0,x.fossil+(Math.max(0,residual)-Math.max(0,x.residual)));
+  // Reductions displace observed fossil output first, down to zero.
+  // For increases, use any observed renewable surplus before adding fuel.
+  if(residual<=x.residual)return Math.max(0,x.fossil+(residual-x.residual));
+  return x.fossil+Math.max(0,residual-Math.max(0,x.residual));
+}
+// Plan seven local days, then commit only the first. Each candidate is
+// one deliverable GWh block, already adjusted for round-trip losses.
+// A sale creates an option to defer that sale to a pricier interval.
+// Dropping an unmatched purchase never creates a physical flow.
+function plan(days,d,inventory,capacity,eff,net){
+  const first=days[d].a,stop=Math.min(days.length,d+7);
+  const book=[],flow=new Float64Array(days[stop-1].b-first);
+  const sold=new Float64Array(7),reserved=new Float64Array(7);
+  let size=inventory;
+  if(inventory>1e-9)book.push({rate:0,q:inventory,i:-1});
+  function insert(o){
+    let lo=0,hi=book.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>1;
+      if(book[mid].rate<=o.rate)lo=mid+1;else hi=mid;
+    }
+    book.splice(lo,0,o);
+    size+=o.q;
+  }
+  for(let k=d;k<stop;k++){
+    const day=k-d;
+    for(const slot of days[k].offers){
+      const i=slot.i-first;
+      let deferred=[];
+      for(const bid of slot.sell){
+        if(bid.rate<=0||sold[day]>=capacity-1e-9)break;
+        let left=Math.min(bid.volume,capacity-sold[day]);
+        const start=left;
+        while(left>1e-9&&book.length&&book[0].rate+1e-8<bid.rate){
+          const o=book[0],q=Math.min(left,o.q);
+          if(o.i>=0){
+            flow[o.i]+=q;
+            if(o.defer)sold[o.day]-=q;
+          }
+          size-=q;left-=q;o.q-=q;
+          if(o.q<1e-9)book.shift();
+        }
+        const q=start-left;
+        if(q>1e-9){
+          flow[i]-=q;sold[day]+=q;
+          deferred.push({rate:bid.rate,i,q,day,defer:true});
+        }
+        if(left>1e-9)break;
+      }
+      if(deferred.length){
+        for(const o of deferred)insert(o);
+        continue;
+      }
+      for(const ask of slot.buy){
+        // Keep only the cheapest unused options that fit the tank.
+        // Initial inventory cannot be discarded, even at negative prices.
+        let left=ask.volume;
+        while(left>1e-9){
+          let room=Math.min(capacity-size,capacity-reserved[day]);
+          if(room<1e-9){
+            let j=book.length-1;
+            while(j>=0&&(book[j].i<0||(reserved[day]>=capacity-1e-9&&
+                (book[j].day!==day||book[j].defer))))j--;
+            if(j<0||book[j].rate<=ask.rate+1e-8)break;
+            const old=book[j];
+            room=Math.min(old.q,left,old.day===day&&!old.defer?capacity:capacity-reserved[day]);
+            old.q-=room;size-=room;
+            if(!old.defer)reserved[old.day]-=room;
+            if(old.q<1e-9)book.splice(j,1);
+          }
+          const q=Math.min(left,room);
+          insert({rate:ask.rate,i,q,day});
+          reserved[day]+=q;left-=q;
+        }
+        if(left>1e-9)break;
+      }
+    }
+  }
+  for(let j=first;j<days[d].b;j++){
+    const q=flow[j-first];
+    net[j]+=4*q/(q>0?eff:1);
+  }
 }
 function marketDispatch(profile,slots,power,capacity,eff,market){
   const n=profile.length,net=Float64Array.from(profile),cash=new Float64Array(n);
   const soc=new Float64Array(n+1),fossil=new Float64Array(n).fill(NaN);
   const shortfall=new Float64Array(n),price=new Float64Array(n).fill(NaN);
-  const {limits,curve}=market;
+  const {limits,curve}=market,days=[];
   for(let a=0,b;a<n;a=b){
     b=a+1;
     while(b<n&&slots[b].month===slots[a].month&&slots[b].day===slots[a].day)b++;
@@ -440,20 +526,22 @@ function marketDispatch(profile,slots,power,capacity,eff,market){
       dailyResidual=Math.max(dailyResidual,profile[i]);
       dailyThermal=Math.max(dailyThermal,thermalNeed(x,profile[i]));
     }
-    const buys=[],sells=[];
+    const offers=[];
+    days.push({a,b,offers});
     for(let i=a;i<b;i++){
       const x=slots[i],limit=limits[x.month];
       if(!limit||!Number.isFinite(x.fossil)||!Number.isFinite(x.price)||!power||!capacity)continue;
-      const base=profile[i],need=thermalNeed(x,base);
+      const base=profile[i],buys=[],sells=[];
       const ceiling=Math.min(dailyThermal,Math.max(x.fossil,limit.available));
-      const headroom=Math.max(0,x.residual)+ceiling-x.fossil-base;
+      const anchor=ceiling<x.fossil?x.residual:Math.max(0,x.residual);
+      const headroom=anchor+ceiling-x.fossil-base;
       const charge=Math.min(power,capacity*4/eff,headroom,dailyResidual-base);
-      const discharge=Math.min(power,capacity*4,need,base);
+      const discharge=Math.min(power,capacity*4,base);
       // Conservative end-of-block bid prices. Each offer is in delivered
       // GWh, so losses are paid on the charging side only.
       function offer(max,side,list){
         if(max<=1e-9)return;
-        const steps=Math.min(24,Math.ceil(max));
+        const steps=Math.min(12,Math.ceil(max));
         const step=max/steps;
         for(let j=1;j<=steps;j++){
           const rate=marginalPrice(curve,x,base+side*j*step)/(side>0?eff:1);
@@ -464,46 +552,12 @@ function marketDispatch(profile,slots,power,capacity,eff,market){
         }
       }
       offer(charge,1,buys);offer(discharge,-1,sells);
+      if(buys.length||sells.length)offers.push({i,buy:buys,sell:sells});
     }
-    if(buys.length&&sells.length){
-      buys.sort((x,y)=>x.rate-y.rate);
-      sells.sort((x,y)=>y.rate-x.rate);
-      // Exact merit-order matching for each possible buy/sell split of
-      // the discretised daily problem. No charge and sale in the same slot.
-      let best=0,cut=0,delivery=0;
-      for(let t=a+1;t<b;t++){
-        let l=0,r=0,buy=0,sell=0,total=0,value=0;
-        while(total<capacity-1e-10){
-          while(l<buys.length&&buys[l].i>=t)l++;
-          while(r<sells.length&&sells[r].i<t)r++;
-          if(l===buys.length||r===sells.length)break;
-          const spread=sells[r].rate-buys[l].rate;
-          if(spread<=1e-8)break;
-          if(!buy)buy=buys[l].volume;
-          if(!sell)sell=sells[r].volume;
-          const q=Math.min(buy,sell,capacity-total);
-          total+=q;value+=spread*q;
-          buy-=q;sell-=q;
-          if(buy<=1e-10){l++;buy=0}
-          if(sell<=1e-10){r++;sell=0}
-        }
-        if(value>best+1e-8){cut=t;best=value;delivery=total}
-      }
-      function apply(list,sign){
-        let left=delivery;
-        for(let k=0,j;k<list.length&&left>1e-10;k=j){
-          let volume=0;
-          for(j=k;j<list.length&&list[k].rate===list[j].rate;j++)volume+=list[j].volume;
-          const ratio=Math.min(1,left/volume);
-          for(let u=k;u<j;u++)net[list[u].i]+=sign*4*list[u].volume*ratio;
-          left-=ratio*volume;
-        }
-      }
-      if(cut){
-        apply(buys.filter(o=>o.i<cut),1/eff);
-        apply(sells.filter(o=>o.i>=cut),-1);
-      }
-    }
+  }
+  for(let d=0;d<days.length;d++){
+    const {a,b}=days[d];
+    if(power&&capacity)plan(days,d,soc[a],capacity,eff,net);
     for(let i=a;i<b;i++){
       const x=slots[i],flow=net[i]-profile[i];
       soc[i+1]=soc[i]+flow*(flow>0?eff:1)/4;
@@ -522,11 +576,24 @@ function marketDispatch(profile,slots,power,capacity,eff,market){
 if(typeof module!=="undefined")Object.assign(module.exports,{fleetEnvelope,fitStack,calibrateMarket,marginalPrice,marketDispatch});
 
 function scenario(slots,cfg,market){
-  const solar=cfg.solar/cfg.historical.solar-1,wind=cfg.wind/cfg.historical.wind-1;
-  const profile=slots.map(x=>x.residual-x.solar*solar-x.wind*wind);
-  return marketDispatch(profile,slots,cfg.power,cfg.capacity,cfg.eff/100,market);
+  const solar=new Float64Array(slots.length),wind=new Float64Array(slots.length);
+  const profile=Float64Array.from(slots,(x,i)=>{
+    const base=market.monthly?.[x.month]||cfg.historical;
+    // Untouched controls retain the actual fleet trajectory. A chosen
+    // total represents the same installed GW throughout the simulation.
+    solar[i]=cfg.solar===cfg.historical.solar?x.solar:x.solar*cfg.solar/base.solar;
+    wind[i]=cfg.wind===cfg.historical.wind?x.wind:x.wind*cfg.wind/base.wind;
+    return x.residual-(solar[i]-x.solar)-(wind[i]-x.wind);
+  });
+  return {...marketDispatch(profile,slots,cfg.power,cfg.capacity,cfg.eff/100,market),solar,wind};
 }
-if(typeof module!=="undefined")module.exports.scenario=scenario;
+function scenarioWindow(slots,cfg,market,start,end){
+  const result=scenario(slots,cfg,market);
+  delete result.soc;
+  for(const key of Object.keys(result))result[key]=result[key].slice(start,end);
+  return result;
+}
+if(typeof module!=="undefined")Object.assign(module.exports,{scenario,scenarioWindow});
 if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
   let slots,market;
   self.onmessage=({data})=>{
@@ -535,8 +602,7 @@ if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
       market=calibrateMarket(slots,data.annual,data.demonstrated);
       return;
     }
-    const result=scenario(slots.slice(data.start,data.end),data.cfg,market);
-    delete result.soc;
+    const result=scenarioWindow(slots,data.cfg,market,data.start,data.end);
     self.postMessage(result,Object.values(result).filter(ArrayBuffer.isView).map(a=>a.buffer));
   };
 }
