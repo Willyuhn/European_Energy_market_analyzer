@@ -56,7 +56,7 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 .shiftKey span:nth-child(3){color:#73eed2;--shade:#34d399a8}
 </style></head>
 <body><nav><a href="/#dashboard"><b>enerlyzer</b></a><a href="/#dashboard">← Solar dashboard</a></nav>
-<main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; BESS</h1><p class="note">Historical day-ahead prices · Price taker · Up to one cycle per day</p></div>
+<main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; BESS</h1><p class="note">Historical day-ahead prices · Wind &amp; solar surplus charging only · Up to one cycle per day</p></div>
 <div class="line"><label>Data year <select id="year"><option>2025</option></select></label>
 <label>Month <select id="month"><option value="all">Full year</option><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select></label></div></header>
 <p id="status" role="status">Loading ENTSO-E…</p>
@@ -109,11 +109,11 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 </div></div>
 <details id="peakNotes" class="box"><summary>Data &amp; method</summary>
 <p>ENTSO-E A65 load minus A75 wind and solar. ENTSO-E A68 totals for DE-LU on 1 January 2026 represent end-2025. January–November use linear interpolation between 1 January 2025 and 1 January 2026 in equal monthly steps. B25 storage power is a proxy for BESS. Energy assumes 2 h initially. Wind combines onshore and offshore. Scenario totals scale measured DE-LU generation relative to these defaults. The selected battery fleet is simulated once against demand minus solar and wind. All scenarios use the same local 2025 quarter-hours.</p>
-<p>The battery buys at low DE-LU day-ahead prices and sells later at higher effective value after charging losses. Each Berlin calendar day allows one charging phase followed by one discharging phase, with idle intervals. The model picks the most profitable timing with perfect foresight. No overnight carry. Historical prices stay fixed as capacity changes, so large fleets can overstate earnings and create new load peaks.</p>
-<p>Backup capacity requirement is the highest quarter-hourly fossil output in the selected period, observed before and estimated after applying the solar, wind and BESS settings. Changes in positive demand after renewables are assigned to fossil generation (B02–B08), bounded below by zero. Grid charging can raise fossil demand. Fossil displacement equals observed fossil generation minus fossil remaining in the scenario. Negative displacement means additional fossil output.</p>
+<p>Charging is limited to the wind and solar surplus above demand in each 15-minute interval. The battery selects profitable trades using DE-LU day-ahead prices and charging losses. Each Berlin calendar day allows one charging phase followed by one discharging phase, with idle intervals. The model picks the most profitable timing with perfect foresight. No overnight carry. Historical prices stay fixed as capacity changes.</p>
+<p>Backup capacity requirement is the highest quarter-hourly fossil output in the selected period, observed before and estimated after applying the solar, wind and BESS settings. Changes in positive demand after renewables are assigned to fossil generation (B02–B08), bounded below by zero. Fossil displacement equals observed fossil generation minus fossil remaining in the scenario. Negative displacement means additional fossil output.</p>
 </details></div>
 </main>
-<script src="/storage.js?v=prices1"></script>
+<script src="/storage.js?v=surplus1"></script>
 <script>
 const el=id=>document.getElementById(id);
 const formatter=new Intl.NumberFormat('en-GB',{maximumFractionDigits:1});
