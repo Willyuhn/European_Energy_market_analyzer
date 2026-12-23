@@ -23,7 +23,15 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 #impact{font-variant-numeric:tabular-nums;font-weight:650}#source{margin-top:8px}#limit{min-height:20px}
 .controls label{min-width:0}input[type=range]{margin:5px 0;min-height:26px;touch-action:pan-y}
 #metrics{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;border-left:4px solid #51e3ce}
-#effects strong{font-size:21px}#effects div{padding:10px 14px}#effects strong.increase{color:#ffab72}
+#effects{display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px;margin:14px 0}
+#effects section{background:#101a28;border:1px solid #293549;border-radius:12px;padding:13px 16px;display:flex;flex-direction:column;justify-content:space-between}
+#effects h2{font-size:15px;margin-bottom:6px}
+.comparison{display:grid;grid-template-columns:1fr 1fr;gap:12px;color:#b9c9dc;font-size:13px}
+#effects strong{display:block;color:#51e3ce;font-size:clamp(18px,2.1vw,26px);font-variant-numeric:tabular-nums}
+#effects #backupBefore,#effects strong.increase{color:#ffab72}
+@media(max-width:950px){#effects{grid-template-columns:1fr 1fr}#effects section:first-child{grid-column:1/-1}}
+@media(max-width:520px){#effects{gap:7px}#effects section{padding:10px}#effects h2{font-size:13px}#effects strong{font-size:clamp(14px,4vw,19px)}.comparison{font-size:12px}}
+
 #comparison{font-size:14px;color:#c1cedf}
 #ratingBox{margin:12px 0;padding:12px;background:#0d1520;border-radius:10px}
 #firm{font-weight:600;font-size:14px;color:#c6d6e8}
@@ -43,12 +51,11 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 .annualNumbers strong{display:block;color:#51e3ce;font-size:25px;font-variant-numeric:tabular-nums}
 #yearStatus,#lastFive{margin:12px 0}#thresholdHours{color:#51e3ce}
 [hidden]{display:none!important}
-#peakView,#fossilView{min-width:0}#peakCards strong{font-size:clamp(20px,2.4vw,32px)}
-#peakCards>div:last-child{border:1px solid #51e3ce}#peakCards>div:first-child strong{color:#ffab72}#peakCards>div:nth-child(2) strong{color:#84a9ff}
+#peakView,#fossilView{min-width:0}
 #bands{margin-bottom:16px}table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%;margin:16px 0}
 th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first-child{text-align:left}td:last-child{color:#51e3ce}
 #creditCompare{margin-top:12px;border-top:1px solid #283548;padding-top:10px}#creditCompare b{color:#51e3ce}
-@media(max-width:600px){#peakCards{grid-template-columns:repeat(2,minmax(0,1fr))}table{font-size:12px}th,td{padding:7px 3px}}
+@media(max-width:600px){table{font-size:12px}th,td{padding:7px 3px}}
 #timePanel .plot{height:clamp(280px,38vh,420px)}
 #timePanel select{font-size:14px;padding:7px}
 #inputs.monthly{display:flex;flex-direction:column}
@@ -68,17 +75,14 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 <label>Month <select id="month"><option value="all">Full year</option><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select></label></div></header>
 <p id="status" role="status">Loading ENTSO-E…</p>
 <div id="results" hidden>
-<div class="annualNumbers" id="peakCards" aria-live="polite">
-<div>Actual peak<strong id="peakHistory"></strong></div>
-<div>Peak before BESS<strong id="peakBase"></strong></div>
-<div><span id="peakEffect">BESS peak reduction</span><strong id="peakDelta"></strong></div>
-<div><span id="peakLabel"></span><strong id="peakLeft"></strong></div>
-</div>
-<div class="annualNumbers" id="effects">
-<div>Gross trading margin<strong id="margin"></strong></div>
-<div>Fossil displacement · BESS only<strong id="bessSaving"></strong></div>
-<div>Fossil displacement · incl. wind &amp; solar<strong id="totalSaving"></strong></div>
-<div>Fossil remaining · estimate<strong id="remaining"></strong></div>
+<div id="effects" aria-live="polite">
+<section><h2>Backup capacity requirement</h2>
+<div class="comparison">
+<div>Before system optimization<strong id="backupBefore"></strong></div>
+<div>After system optimization<strong id="backupAfter"></strong></div>
+</div></section>
+<section><h2>Fossil displacement</h2><strong id="totalSaving"></strong></section>
+<section><h2>Fossil remaining</h2><strong id="remaining"></strong></section>
 </div>
 <div class="layout"><aside class="box" id="inputs"><div class="line"><h2>BESS fleet</h2><button id="reset">Reset</button></div>
 <p class="note" id="source"></p><div class="controls" id="battery"></div>
@@ -141,9 +145,9 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 </section>
 <details id="peakNotes" class="box"><summary>Data &amp; method</summary>
 <p>ENTSO-E A65 load minus A75 wind and solar. ENTSO-E A68 totals for DE-LU on 1 January 2026 represent end-2025. January–November use linear interpolation between 1 January 2025 and 1 January 2026 in equal monthly steps. B25 storage power is a proxy for BESS. Energy assumes 2 h initially. Wind combines onshore and offshore. Scenario totals scale measured DE-LU generation relative to these defaults. The selected battery fleet is simulated once against demand minus solar and wind. All scenarios use the same local 2025 quarter-hours.</p>
-<p>The battery buys at low DE-LU day-ahead prices and sells later at higher effective value after charging losses. Each Berlin calendar day allows one charging phase followed by one discharging phase, with idle intervals. The model picks the most profitable timing with perfect foresight. No overnight carry. Gross trading margin excludes fees, degradation and capital costs. Historical prices stay fixed as capacity changes, so large fleets can overstate earnings and create new load peaks.</p>
+<p>The battery buys at low DE-LU day-ahead prices and sells later at higher effective value after charging losses. Each Berlin calendar day allows one charging phase followed by one discharging phase, with idle intervals. The model picks the most profitable timing with perfect foresight. No overnight carry. Historical prices stay fixed as capacity changes, so large fleets can overstate earnings and create new load peaks.</p>
 <p>The same dispatch drives all results. Peak reduction measures the drop in maximum positive residual load. BESS unavailable removes a share of equal units. The capacity credit comparison uses installed power.</p>
-<p>Fossil displacement is an estimate. Changes in positive demand after renewables are assigned to fossil generation (B02–B08), bounded below by zero. Grid charging can raise fossil demand. BESS only compares the same renewable fleet with and without storage. Total compares the full scenario with observed generation. Negative displacement means additional fossil output.</p>
+<p>Backup capacity requirement is the highest quarter-hourly fossil output in the selected period, observed before and estimated after applying the solar, wind and BESS settings. Changes in positive demand after renewables are assigned to fossil generation (B02–B08), bounded below by zero. Grid charging can raise fossil demand. Fossil displacement equals observed fossil generation minus fossil remaining in the scenario. Negative displacement means additional fossil output.</p>
 <p>Hours count quarter-hours above each band’s lower edge. Equivalent full-load hours divide energy in the band by its width.</p>
 </details></div>
 </main>
@@ -240,34 +244,35 @@ function plotYear(r){
 }
 function renderFossil(rows,r,periodName){
   const original=[],sorted=[];
-  let observed=0,before=0,after=0;
+  let observed=0,after=0;
   for(const row of rows){
-    const baseline=fossilEstimate(row,r.profile[row.index]);
-    if(baseline===null)continue;
     const value=fossilEstimate(row,r.net[row.index]);
+    if(!Number.isFinite(value))continue;
     original.push(row.fossil);
     sorted.push(value);
     observed+=row.fossil/4;
-    before+=baseline/4;
     after+=value/4;
   }
   const covered=sorted.length/4;
   el('yearBody').hidden=!covered;
   el('fossilPeriod').textContent=periodName;
   el('yearStatus').textContent=covered?'':'Fossil data unavailable';
-  for(const [id,value] of [['bessSaving',before-after],['totalSaving',observed-after],['remaining',after]]){
+  // Compare separate maxima on the same set of valid quarter-hours.
+  original.sort((a,b)=>b-a);sorted.sort((a,b)=>b-a);
+  el('backupBefore').textContent=covered?gw(original[0])+' GW':'—';
+  el('backupAfter').textContent=covered?gw(sorted[0])+' GW':'—';
+  for(const [id,value] of [['totalSaving',observed-after],['remaining',after]]){
     el(id).textContent=covered?fmt(Math.abs(value)<.05?0:value)+' GWh':'—';
     el(id).className=value<-.05?'increase':'';
   }
   if(!covered){yearResult=null;return}
-  original.sort((a,b)=>b-a);sorted.sort((a,b)=>b-a);
   const peak=sorted[0];
   const hours=(t=0)=>sorted.reduce((n,v)=>n+(v>t+1e-8 ? .25 : 0),0);
   yearResult={original,sorted,covered,hours};
   el('hoursOn').textContent=h(hours());
   el('yearPeak').textContent=gw(peak)+' GW';
   el('fullHours').textContent=peak>1e-8?h(after/peak):'—';
-  el('annualEnergy').textContent=fmt(observed)+' GWh actual · '+fmt(before)+' GWh before BESS · '+fmt(after)+' GWh after BESS';
+  el('annualEnergy').textContent=fmt(observed)+' GWh actual · '+fmt(after)+' GWh after system optimization';
   el('lastFive').textContent=peak>5?'Within 5 GW of peak for '+h(hours(peak-5)):'';
   plotYear(yearResult);
 }
@@ -433,17 +438,6 @@ function renderPeak(cfg,rows,period,full){
   const peaks=peakSeries.map(a=>Math.max(0,...a));
   el('level').max=Math.max(100,Math.ceil(Math.max(...peaks)));
   el('peakPeriod').textContent=el('bandPeriod').textContent=periodName;
-  el('peakLabel').textContent='Peak after BESS · '+periodName;
-  el('peakLeft').textContent=gw(peaks[2])+' GW';
-  el('peakBase').textContent=gw(peaks[1])+' GW';
-  el('peakHistory').textContent=gw(peaks[0])+' GW';
-  el('peakEffect').textContent=peaks[1]+.005<peaks[2]?'BESS peak increase':'BESS peak reduction';
-  el('peakDelta').textContent=gw(Math.abs(peaks[1]-peaks[2]))+' GW';
-  el('peakDelta').style.color=peaks[1]+.005<peaks[2]?'#ffab72':'';
-  const gross=r.cash.subarray(start,end).reduce((sum,v)=>sum+v,0);
-  el('margin').textContent=gross>=1e6?'€'+gw(gross/1e6)+'m':'€'+fmt(gross);
-
-
   compareCredit();
   status('ENTSO-E · DE-LU · '+periodName);
   el('timePanel').hidden=full;
