@@ -20,12 +20,8 @@ async function dashboard(){
     appendChild(option){ this.value = option.value; },
     addEventListener(event, fn){ this[event] = fn; }
   };
-  const days=scale=>Object.fromEntries(Array.from({length:365},(_,i)=>{
-    const date=new Date(Date.UTC(2025,0,i+1)).toISOString().slice(5,10);
-    const n=date==='03-30'?92:date==='10-26'?100:96;
-    return [date,[scale*n/4,n,n]];
-  }));
-  const responses = {'zone-gap':{year:2025,zones:{AT:{days:days(2)},BE:{days:days(3)},NL:{days:{}}}},years:{years:[2025]}, yearly:{data:rows}, monthly:{data:monthly},
+  element('year').value='2025';
+  const responses = {years:{years:[2025]}, yearly:{data:rows}, monthly:{data:monthly},
                      daily:{data:[{...monthly[0],day:1}]}};
   const context = {
     document:{getElementById:element, querySelectorAll:()=>[], createElement:()=>({})},
@@ -34,7 +30,13 @@ async function dashboard(){
       constructor(canvas, config){ charts[canvas.id] = structuredClone(config.data); }
       destroy(){}
     },
-    fetch: async url => ({ok:true, json:async()=>responses[url.split('?')[0].split('/').pop()]})
+    fetch: async url => ({ok:true, json:async()=>{
+      if(!url.startsWith('/api/gap-bars?'))return responses[url.split('?')[0].split('/').pop()];
+      const params=new URLSearchParams(url.split('?')[1]), year=Number(params.get('year'));
+      const all=params.get('month')==='all';
+      if(params.get('zone')==='all')return {year,codes:['BE','AT'],values:all?[26280,17520]:[2232,1488]};
+      return {year,values:all?[1488,1344,1486,1440,1488,1440,1488,1488,1440,1490,1440,1488]:Array(31).fill(48)};
+    }})
   };
   for(let i=1;i<=6;i++) element('c'+i).id = 'c'+i;
   await vm.runInNewContext(script,context);
@@ -97,14 +99,19 @@ test('late response cannot overwrite a newer selection',async()=>{
   assert.equal(charts.c3.datasets[0].data[0],30);
 });
 
-test('zone ranking omits incomplete months, retains genuine zeros and follows the selected year',async()=>{
+test('dashboard requests only the chosen chart and skips unneeded summaries',async()=>{
   const {context,select,charts}=await dashboard();
-  const jan=Object.fromEntries(Array.from({length:31},(_,i)=>['01-'+String(i+1).padStart(2,'0'),[0,96,96]]));
-  const zones={AT:{days:jan},BE:{days:{...jan,'01-01':[0,0,96]}}};
-  assert.deepEqual([...context.gapSeries(zones,'all','1',2025).values],[0]);
-  context.fetch=async url=>({ok:true,json:async()=>url.includes('zone-gap')?{year:2026,zones}:{data:[]}});
+  const calls=[];
+  context.fetch=async url=>{
+    calls.push(url);
+    return {ok:true,json:async()=>url.includes('gap-bars')?{year:2026,codes:['AT'],values:[0]}:{data:[]}};
+  };
   await select('year','2026');
+  assert.equal(calls.length,2);
+  assert.ok(calls.includes('/api/gap-bars?year=2026&month=all&zone=all'));
+  assert.ok(calls.includes('/api/summary/yearly?year=2026'));
   await select('month','1');
+  assert.ok(calls.includes('/api/gap-bars?year=2026&month=1&zone=all'));
   assert.deepEqual(charts.c4.labels,['Austria']);
   assert.deepEqual(charts.c4.datasets[0].data,[0]);
 });
