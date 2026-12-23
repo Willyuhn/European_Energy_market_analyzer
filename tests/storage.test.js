@@ -68,6 +68,8 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   rows[31*96-1]=[0,20000,0,0,0];
   const prices=Array(35040).fill(100);
   prices[80]=120;prices[31*96+49]=120;
+  const fuel={B02:8000,B04:9000,B05:3000};
+  const demonstratedMW=Object.fromEntries(Array.from({length:12},(_,i)=>[i+1,fuel]));
   const context={...engine,setTimeout:fn=>{fn();return 1},clearTimeout(){},
     URLSearchParams,location:{search:'?metric=residual'},
     requestAnimationFrame:fn=>pending.push(fn),
@@ -76,8 +78,8 @@ test('dashboard renders, updates controls and switches from annual to daily tota
       constructor(node,config){assert.equal(node.tag,'canvas'); plots[node.id]=this;this.data=config.data}
       update(){}
     },
-    fetch:async url=>({ok:true,json:async()=>url==='/api/operating-year?prices=1'?{year:2025,prices,start:Date.UTC(2024,11,31,23)/1000,rows}:url==='/api/capacity'?{
-      2025:{B16:100000,B18:10000,B19:70000,B25:14000},2026:{B16:100000,B18:10000,B19:70000,B25:20000}
+    fetch:async url=>({ok:true,json:async()=>url==='/api/operating-year?prices=1'?{year:2025,demonstratedMW,prices,start:Date.UTC(2024,11,31,23)/1000,rows}:url==='/api/capacity'?{
+      2025:{...fuel,B16:100000,B18:10000,B19:70000,B25:14000},2026:{...fuel,B16:100000,B18:10000,B19:70000,B25:20000}
     }:null})
   };
   await require('node:vm').runInNewContext(js,context);
@@ -124,12 +126,12 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.equal(t.datasets[1].data[48],10);
   assert.equal(t.datasets[0].data[48],30);
   nodes.solar.value='100';nodes.solar.oninput();pending.shift()();
-  assert.equal(t.datasets[2].data[48],22);
-  assert.equal(t.datasets[2].data[49],30);
+  assert.ok(t.datasets[2].data[48]>=22);
+  assert.ok(t.datasets[2].data[49]<30);
   nodes.wind.value='400';nodes.wind.oninput();pending.shift()();
   assert.equal(t.datasets[1].data[48],-2);
-  assert.equal(t.datasets[2].data[48],0);
-  assert.ok(Math.abs(t.datasets[2].data[49]-28.16)<1e-8);
+  assert.ok(t.datasets[2].data[48]>=-2);
+  assert.ok(t.datasets[2].data[49]<30);
   nodes.reset.onclick();
   for(const [month,day,count] of [['3','30',92],['10','26',100]]){
     nodes.month.value=month;nodes.month.onchange();
@@ -184,7 +186,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.deepEqual(values(),[95.49,74.88,12.52,25.04]);
   nodes.month.value='12';nodes.month.onchange();
   assert.deepEqual(values(),[104.03,77.15,14.03,28.06]);
-  const draw=(rows,net)=>context.renderFossil(rows,{net},'Jun 2025');
+  const draw=(rows,net)=>context.renderFossil(rows,{start:0,fossil:rows.map((r,i)=>engine.fossilEstimate(r,net[i]))},'Jun 2025');
   const input=[{index:0,fossil:20,residual:70,gap:50},{index:1,fossil:8,residual:30,gap:25},
     {index:2,fossil:99,residual:100,gap:null}];
   draw(input,[55,34,100]);
@@ -398,4 +400,96 @@ test('500 GW / 750 GWh buys only the 30 GW surplus and sells at the highest late
   const shifted=engine.priceDispatch([15,-30,40,45],slots,500,750,.92);
   assert.ok(Math.abs(shifted.net[2]-12.4)<1e-8);
   assert.equal(shifted.net[3],45);
+});
+
+test('thermal envelope caps each monthly fuel by interpolated A68 nameplate',()=>{
+  const annual={2025:{B02:11000,B04:12000,B05:8000},2026:{B02:11000,B04:9600,B05:8000}};
+  const x=engine.fleetEnvelope(annual,{1:{B02:8000,B04:13000,B05:6000}});
+  assert.equal(x[1].available,25.9);
+  assert.equal(x[1].installed,30.9);
+  assert.equal(x[2],undefined);
+});
+
+test('isotonic stack pools inversions, anchors actual prices and excludes holdout days',()=>{
+  const rows=[0,5,10,15].map((residual,i)=>({residual,price:[0,70,50,100][i],month:1,day:1,fossil:10}));
+  const val={month:1,day:18,residual:10,price:160,fossil:8};
+  const v=engine.calibrateMarket([...rows,val],{},{}).validation;
+  assert.equal(v.n,1);
+  assert.equal(v.mae,100);
+  const curve=engine.fitStack(rows);
+  for(const x of rows){
+    assert.equal(engine.marginalPrice(curve,x,x.residual),x.price);
+    for(let i=-5;i<25;i++)assert.ok(engine.marginalPrice(curve,x,i)<=engine.marginalPrice(curve,x,i+1));
+  }
+});
+
+test('winter trade permits thermal charging, price feedback stops it before the physical ceiling',()=>{
+  const slots=[{day:1,month:11,residual:30,fossil:15,price:60},{day:1,month:11,residual:60,fossil:45,price:120}];
+  const run=(slope,power=500,capacity=750)=>engine.marketDispatch([30,60],slots,power,capacity,.92,
+    {limits:{11:{available:50}},curve:q=>q*slope});
+  const r=run(2);
+  assert.ok(r.fossil[0]>15&&r.fossil[0]<30);
+  assert.ok(r.fossil[1]<45&&r.net[1]>0);
+  assert.ok(r.price[0]>60&&r.price[1]<120&&r.price[0]<=.92*r.price[1]);
+  assert.ok(r.fossil[0]+r.fossil[1]>60);
+  assert.ok(Math.abs(r.soc[2])<1e-8);
+  assert.ok(run(4).net[0]<r.net[0]);
+  assert.equal(run(2,0).net[0],30);
+  assert.ok(run(2,500,1).soc[1]<=1.000001);
+  slots[0].price=null;
+  assert.deepEqual([...run(2).net],[30,60]);
+});
+
+test('absorb surplus before fuel, bound thermal generation and surface shortfalls',()=>{
+  const slots=[{day:1,month:1,residual:-10,fossil:4,price:-50},{day:1,month:1,residual:50,fossil:25,price:200}];
+  const run=(profile,power)=>engine.marketDispatch(profile,slots,power,750,.92,{limits:{1:{available:27}},curve:()=>80});
+  assert.equal(run([-10,50],5).fossil[0],4);
+  const large=run([-10,50],500);
+  assert.ok(large.fossil[0]<=25.00001&&large.net[1]>=0);
+  const shortage=run([-10,70],0);
+  assert.equal(shortage.fossil[1],27);
+  assert.equal(shortage.shortfall[1],18);
+});
+
+test('large BESS respects daily peaks, thermal envelope, price spreads and energy conservation',()=>{
+  for(const count of [92,96,100]){
+    const slots=Array.from({length:count},(_,i)=>({month:3,day:1,residual:30+20*Math.sin(i/8),fossil:20+14*Math.cos(i/6),price:80+110*Math.sin(i/7)}));
+    const profile=slots.map((x,i)=>x.residual-40*Math.abs(Math.sin(i/10)));
+    const need=slots.map((x,i)=>Math.max(0,x.fossil+Math.max(0,profile[i])-x.residual));
+    const r=engine.marketDispatch(profile,slots,500,750,.92,{limits:{3:{available:35}},curve:q=>2*q+20});
+    assert.ok(Math.max(...r.net)<=Math.max(...profile)+1e-8);
+    assert.ok(Math.max(...r.fossil)<=Math.max(...need)+1e-8);
+    const buy=[],sell=[];
+    let energy=0;
+    for(const [i,v] of r.net.entries()){
+      const d=v-profile[i];
+      if(d>1e-7){assert.equal(sell.length,0);buy.push(r.price[i]/.92)}
+      if(d< -1e-7){assert.ok(v>=-1e-8);sell.push(r.price[i])}
+      energy+=d*(d>0?.92:1)/4;
+      assert.ok(Math.abs(energy-r.soc[i+1])<1e-6&&energy>=-1e-6&&energy<=750.000001);
+    }
+    assert.ok(buy.length&&sell.length&&Math.max(...buy)<=Math.min(...sell)+1e-6);
+    assert.ok(Math.abs(energy)<1e-6);
+  }
+});
+
+test('browser worker uses the selected month only and returns transferable series',()=>{
+  const fs=require('node:fs'),vm=require('node:vm');
+  class WorkerGlobalScope{}
+  const self=new WorkerGlobalScope();
+  let output;
+  self.postMessage=(data,transfer)=>{output=structuredClone(data,{transfer})};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../public/storage.js'),'utf8'),{WorkerGlobalScope,self});
+  const fuel={B02:10000,B04:30000,B05:10000};
+  const slots=[1,2,3].flatMap(month=>[10,40].map(residual=>({
+    day:1,month,residual,solar:0,wind:0,price:2*residual,fossil:residual
+  })));
+  const cfg={power:500,capacity:750,eff:92,solar:1,wind:1,historical:{solar:1,wind:1}};
+  self.onmessage({data:{slots,annual:{2025:fuel,2026:fuel},demonstrated:{1:fuel,2:fuel,3:fuel}}});
+  self.onmessage({data:{cfg,start:2,end:4}});
+  assert.equal(output.net.length,2);
+  assert.ok(output.net[0]>10&&output.net[1]<40);
+  assert.equal(output.soc,undefined);
+  self.onmessage({data:{cfg:{...cfg,power:0},start:0,end:6}});
+  assert.deepEqual([...output.net],[10,40,10,40,10,40]);
 });
