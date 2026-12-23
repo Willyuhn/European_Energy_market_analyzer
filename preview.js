@@ -77,23 +77,37 @@ const valid = {
   day: /^(?:[1-9]|[12]\d|3[01])$/, country: /^[a-zA-Z0-9_-]{1,32}$/
 };
 
-async function reportHours(year){
-  const annual=await pilot("capacity");
-  const {yearRows,yearStats}=require("./public/storage.js");
-  const data=yearRows(year.rows);
-  const historical=fleet(annual[2025]);
-  for(const reference of [2025,2026]){
-    const base=fleet(annual[reference]);
-    if(!base||!historical)continue;
-    for(const power of [0,400]){
-      const r=yearStats(data,{power,capacity:10*power,eff:92,solar:0,wind:0,base,historical});
-      console.log("Annual hours",reference,power,JSON.stringify({on:r.hours(),top:r.top,peak:r.peak,
-        energy:r.energy,flh:r.equivalent,above10:r.hours(10),above20:r.hours(20),above30:r.hours(30),
-        partial:r.partial,missing:r.unknown}));
-    }
+
+// V4 regression check on the same historical data as the browser.
+// Log aggregate diagnostics only. No additional imports or SQL queries.
+async function validateMarket(year){
+  const {yearRows,calibrateMarket,marketDispatch}=require('./public/storage.js');
+  const [annual,grid]=await Promise.all([pilot('capacity'),prices()]);
+  if(!grid||grid.start!==year.start)return;
+  const date=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',month:'2-digit',day:'2-digit'});
+  const slots=yearRows(year.rows).map((x,i)=>{
+    const [day,month]=date.format((year.start+i*900)*1000).split('/').map(Number);
+    return {...x,day,month,price:grid.values[i]};
+  }).filter(x=>!x.missing);
+  const model=calibrateMarket(slots,annual,year.demonstratedMW);
+  console.log('V4 merit validation',JSON.stringify(model.validation),'GW',Object.values(model.limits).map(x=>x.available.toFixed(2)).join(','));
+  for(const month of [6,11,0]){
+    const rows=slots.filter(x=>!month||x.month===month);
+    const profile=rows.map(x=>x.residual);
+    const result=marketDispatch(profile,rows,500,750,.92,model);
+    let before=0,after=0,charge=0,fossilCharge=0,maxCharge=0,violations=0;
+    rows.forEach((x,i)=>{
+      const flow=result.net[i]-profile[i],value=result.fossil[i];
+      before=Math.max(before,x.fossil);after=Math.max(after,value);
+      charge+=Math.max(0,flow)/4;maxCharge=Math.max(maxCharge,flow);
+      fossilCharge+=Math.max(0,value-x.fossil)/4;
+      if(!Number.isFinite(value)||value>Math.max(x.fossil,model.limits[x.month].available)+1e-6||
+         result.shortfall[i]>1e-6||result.soc[i]<-1e-6||result.soc[i]>750.000001||
+         (flow<0&&result.net[i]<-1e-6))violations++;
+    });
+    console.log('V4 merit 500x750',month,JSON.stringify({before,after,charge,fossilCharge,maxCharge,violations}));
   }
 }
-
 // Fixed read-only price snapshot. No SQL input from the client, ETL or scheduler.
 function priceGrid(rows){
   const start=Date.UTC(2024,11,31,23);
@@ -160,7 +174,7 @@ function prepareYear(){
         if(err||year.rows?.length!==35040)throw Error();
         operatingYear=year;
         console.log("Operating year ready",year.rows.length,"incomplete",year.rows.filter(row=>row.includes(null)).length);
-        reportHours(year).catch(()=>console.warn("Annual comparison unavailable"));
+        validateMarket(year).catch(()=>console.warn("V4 merit validation unavailable"));
       }catch{operatingYear={error:"Annual data unavailable"};console.warn("Operating year unavailable");}
     });
   job.stderr.on("data",chunk=>{
