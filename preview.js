@@ -369,15 +369,14 @@ async function publishGap(){
     const [[lock]]=await conn.query("SELECT GET_LOCK('enerlyzer_gap_publish_v1',0) AS held");
     if(!Number(lock.held))return false;
     stage='source';
-    const raw=await require('node:util').promisify(execFile)('python3',[path.join(__dirname,'zone_gap.py'),'--snapshot'],
-      {timeout:30000,maxBuffer:6000000,env:{HOME:process.env.HOME,PATH:process.env.PATH}});
+    await prepareComparison();
     const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date());
-    const zones=[...fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8').split('const ZONE_NAMES = ')[1].split('};')[0].matchAll(/"([^"]+)":/g)].map(m=>m[1]);
-    if(zones.length!==45)throw Error('zones');
+    stage='zone-list';
+    const zones=Object.keys(JSON.parse(fs.readFileSync(path.join(__dirname,'public/index.html'),'utf8').split('const ZONE_NAMES = ')[1].split(';')[0]));
     const days=[];
     const previous={};
-    for(const line of raw.stdout.trim().split('\n').filter(Boolean)){
-      const [year,z,r]=JSON.parse(line);
+    for(const year of [2025,2026])for(const [z,r] of Object.entries(comparison[year])){
+      stage='days-'+year+'-'+z;
       if(!zones.includes(z)||![2025,2026].includes(year))continue;
       previous[year]??={};
       let total=0,n=0,expected=0;
@@ -389,6 +388,7 @@ async function publishGap(){
       }
       if(expected&&n>=expected*.99)previous[year][z]=Math.round(total*10)/10;
     }
+    stage='counts';
     if(!days.length)throw Error('empty');
     stage='schema';
     await conn.query('SELECT 1 FROM energy_prices LIMIT 1');
@@ -451,7 +451,7 @@ async function publishGap(){
     return true;
   }catch(e){
     await conn.rollback().catch(()=>{});
-    console.warn('V4 MySQL gap error',stage,e.code||'validation');
+    console.warn('V4 MySQL gap error',stage,e.code||e.name,String(e.stack).match(/preview[.]js:\d+/)?.[0]);
     throw e;
   }finally{await conn.end()}
 }
