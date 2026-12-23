@@ -149,7 +149,7 @@ function priceGrid(rows){
   }
   return {start:start/1000,values};
 }
-async function priceSnapshot(){
+function databaseOptions(){
   const roots=[require('node:os').userInfo().homedir,process.env.HOME];
   for(let dir=__dirname;dir!==path.dirname(dir);dir=path.dirname(dir))roots.push(dir);
   const file=roots.filter(Boolean).map(d=>path.join(d,'enerlyzer-etl','.env')).find(f=>fs.existsSync(f));
@@ -160,10 +160,13 @@ async function priceSnapshot(){
     if(match)db[match[1]]=match[2].replace(/^(['"])(.*)\1$/,'$2');
   }
   if(!db.HOST||!db.USER||!db.PASSWORD)throw Error('configuration');
-  const conn=await require('mysql2/promise').createConnection({
+  return {
     host:db.HOST,user:db.USER,password:db.PASSWORD,port:Number(db.PORT||3306),
     database:db.NAME||'energy_market',dateStrings:true,timezone:'Z',connectTimeout:10000
-  });
+  };
+}
+async function priceSnapshot(){
+  const conn=await require('mysql2/promise').createConnection(databaseOptions());
   try{
     const [rows]=await conn.query({timeout:30000,sql:
       "SELECT `DateTime(UTC)` AS dt, `Price[Currency/MWh]` AS price, ResolutionCode AS res "+
@@ -198,12 +201,32 @@ function prepareYear(){
         if(err||year.rows?.length!==35040)throw Error();
         operatingYear=year;
         console.log("Operating year ready",year.rows.length,"incomplete",year.rows.filter(row=>row.includes(null)).length);
-        validateMarket(year).catch(()=>console.warn("V4 merit validation unavailable"));
+        if(process.env.V4_VALIDATE==='1')validateMarket(year).catch(()=>console.warn("V4 merit validation unavailable"));
       }catch{operatingYear={error:"Annual data unavailable"};console.warn("Operating year unavailable");}
     });
   job.stderr.on("data",chunk=>{
     for(const line of String(chunk).split("\n"))if(/^year import [0-9]+ A[0-9]+ \w+ \w+$/.test(line))console.warn(line);
   });
+}
+
+// Exactly one indexed row per selection, shared by simultaneous visitors.
+function chartReader(){
+  let pool;
+  const memo=new Map();
+  return async (year,month,zone)=>{
+    const key=year+'/'+month+'/'+zone;
+    const cached=memo.get(key);
+    if(cached&&cached.until>Date.now())return cached.data;
+    if(!pool)pool=require('mysql2/promise').createPool({...databaseOptions(),
+      connectionLimit:3,maxIdle:1,idleTimeout:30000,queueLimit:50});
+    const data=pool.execute({sql:'SELECT payload FROM enerlyzer_gap_charts_v1 WHERE year_id=? AND month_id=? AND zone=?',timeout:8000},
+      [+year,month==='all'?0:+month,zone]).then(([rows])=>{
+        if(!rows.length){memo.delete(key);return null}
+        return JSON.parse(rows[0].payload);
+      }).catch(e=>{memo.delete(key);throw e});
+    memo.set(key,{data,until:Date.now()+60000});
+    return data;
+  };
 }
 
 const comparison={2025:{},2026:{}};
@@ -235,7 +258,7 @@ function prepareComparison(){
   return reading;
 }
 
-function createPreview(request = fetch) {
+function createPreview(request = fetch, getBars = chartReader()) {
   const page = fs.readFileSync(path.join(__dirname, "public/index.html"), "utf8")
     .replace("<title>", "<title>[V4] ")
     .replace('<div class="sub">', '<div style="margin:14px 0"><a style="color:#00f5d4" href="/residual">Residual load &amp; BESS ↗</a></div><div class="sub">');
@@ -257,6 +280,7 @@ function createPreview(request = fetch) {
         return res.writeHead(200, {"Content-Type":"text/javascript; charset=utf-8"}).end(fs.readFileSync(path.join(__dirname,"public/storage.js")));
       }
       if (url.pathname === "/residual") {
+        if(!process.env.NODE_TEST_CONTEXT){void prices();pilot("capacity")}
         return res.writeHead(200, {"Content-Type":"text/html; charset=utf-8"}).end(lab);
       }
       if (url.pathname === "/api/zone-gap"){
@@ -266,6 +290,15 @@ function createPreview(request = fetch) {
         return res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
           year:Number(year),pending:false,zones:comparison[year]
         }));
+      }
+      if (url.pathname === "/api/gap-bars"){
+        const year=url.searchParams.get("year"),month=url.searchParams.get("month"),zone=url.searchParams.get("zone");
+        if([...url.searchParams].length!==3||!["2025","2026"].includes(year)||
+           !(month==="all"||valid.month.test(month))||!zone||!valid.country.test(zone)||!(zone==="all"||page.includes('value="'+zone+'"')))return res.writeHead(400).end();
+        const row=await getBars(year,month,zone);
+        if(!row)return res.writeHead(400).end();
+        return res.writeHead(200, {"Content-Type":"application/json","Cache-Control":"public, max-age=60"})
+          .end(JSON.stringify({year:Number(year),...row}));
       }
       if (url.pathname === "/api/operating-year") {
         if(operatingYear?.rows && url.searchParams.get("prices")==="1"){
@@ -310,7 +343,7 @@ function createPreview(request = fetch) {
 if (!process.env.NODE_TEST_CONTEXT) {
   createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0", async () => {
     prepareYear();
-    prepareComparison();
+    if(process.env.V4_VALIDATE!=='1')return;
     void prices();
     pilot("capacity");
     // One cached lead-in for each of the four pilot weeks.
