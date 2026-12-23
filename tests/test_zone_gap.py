@@ -84,7 +84,7 @@ class ZoneGap(unittest.TestCase):
 
     def test_batch_is_bounded_and_skips_overlapping_job(self):
         import fcntl
-        with tempfile.TemporaryDirectory() as root, patch.object(gap,'token',return_value='test'), patch.object(gap,'build',return_value={'days':{}}) as build, patch('builtins.print'):
+        with tempfile.TemporaryDirectory() as root, patch.object(gap,'token',return_value='test'), patch.object(gap,'build',return_value={'days':{}}) as build, patch('builtins.print'), patch.object(gap,'publish_mysql'):
             folder=Path(root)
             with (folder/'lock').open('a') as lock:
                 fcntl.flock(lock,fcntl.LOCK_EX)
@@ -95,3 +95,36 @@ class ZoneGap(unittest.TestCase):
             first=build.call_args_list[0].args[1:3]
             gap.batch(folder)
             self.assertNotIn(first,[c.args[1:3] for c in build.call_args_list[4:]])
+
+    def test_published_bars_use_all_intervals_and_preserve_missing_days(self):
+        import json
+        with tempfile.TemporaryDirectory() as root:
+            folder=Path(root)
+            for zone,scale in [('BE',3),('AT',2),('DE-LU',0),('PL',1)]:
+                days={}
+                for i in range(365):
+                    day=dt.date(2025,1,1)+dt.timedelta(days=i)
+                    n=(gap.midnight(day+dt.timedelta(days=1))-gap.midnight(day))//900
+                    days[day.strftime('%m-%d')]=[scale*n/4,n,n]
+                if zone=='PL':
+                    del days['01-01']
+                    del days['01-02']
+                    del days['01-03']
+                    del days['01-04']
+                gap.save(folder/f'{zone}-2025.json',{'days':days})
+            import sqlite3
+            import publish_gap
+            db=sqlite3.connect(':memory:')
+            db.create_function('DATE_FORMAT',2,lambda d,fmt:dt.date.fromisoformat(d).strftime(fmt))
+            db.execute('CREATE TABLE enerlyzer_gap_daily_v1(zone,day_date,gap_gwh,valid_slots,expected_slots)')
+            today=dt.date(2026,1,5)
+            db.executemany('INSERT INTO enerlyzer_gap_daily_v1 VALUES (?,?,?,?,?)',publish_gap.source_rows(folder,today))
+            bars={f'{y}/{m or "all"}/{z}':v for y,m,z,v in publish_gap.charts(db.cursor(),today)}
+            db.close()
+            self.assertEqual(bars['2025/all/all']['codes'],['BE','AT','DE-LU'])
+            self.assertEqual(bars['2025/all/all']['values'],[26280,17520,0])
+            self.assertEqual(bars['2025/all/AT']['values'][2],1486)
+            self.assertEqual(bars['2025/all/AT']['values'][9],1490)
+            self.assertEqual(bars['2025/1/PL']['values'][:5],[None]*4+[24])
+            self.assertEqual(bars['2026/all/all']['last'],'01-04')
+            self.assertEqual(bars['2026/2/all']['last'],None)
