@@ -80,8 +80,8 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 <div>Fossil displacement · incl. wind &amp; solar<strong id="totalSaving"></strong></div>
 <div>Fossil remaining · estimate<strong id="remaining"></strong></div>
 </div>
-<div class="layout"><aside class="box" id="inputs"><div class="line"><h2>Additional BESS</h2><button id="reset">Reset</button></div>
-<div class="controls" id="battery"></div>
+<div class="layout"><aside class="box" id="inputs"><div class="line"><h2>BESS fleet</h2><button id="reset">Reset</button></div>
+<p class="note" id="source"></p><div class="controls" id="battery"></div>
 <p class="note">Offline units reduce both power and energy. At 0% the full fleet operates.</p>
 <p id="online" style="color:#51e3ce;margin:5px 0 12px"></p>
 <div class="line"><button id="largeCase">400 GW × 10 h</button><a id="hoursLink" href="#bands">Capacity hours ↓</a></div>
@@ -95,10 +95,9 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 <div class="line note">Share of installed power <b id="computed"></b></div>
 </div></details>
 <hr>
-<div id="expansion"><h2>Additional renewables</h2>
-<label>Installed base <select id="base"><option value="2025">2025</option><option value="2026">2026</option></select></label>
-<p class="note" id="source"></p><div class="controls" id="renewables"></div>
-<p class="note">Additions are on top of the selected fleet.</p>
+<div id="expansion"><h2>Renewable fleet</h2>
+<div class="controls" id="renewables"></div>
+<p class="note">ENTSO-E · DE-LU · Wind includes onshore and offshore.</p>
 </div></aside>
 <section id="peakView" class="box">
 <div id="timePanel" hidden>
@@ -141,7 +140,7 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 </div>
 </section>
 <details id="peakNotes" class="box"><summary>Data &amp; method</summary>
-<p>ENTSO-E A65 load minus A75 wind and solar. A68 installed capacity scales the measured profiles. All scenarios use the same local 2025 quarter-hours.</p>
+<p>ENTSO-E A65 load minus A75 wind and solar. ENTSO-E A68 totals for DE-LU on 1 January 2026 represent end-2025. January–November use linear interpolation between 1 January 2025 and 1 January 2026 in equal monthly steps. B25 storage power is a proxy for BESS. Energy assumes 2 h initially. Wind combines onshore and offshore. Scenario totals scale measured DE-LU generation relative to these defaults. The selected battery fleet is simulated once against demand minus solar and wind. All scenarios use the same local 2025 quarter-hours.</p>
 <p>The battery buys at low DE-LU day-ahead prices and sells later at higher effective value after charging losses. Each Berlin calendar day allows one charging phase followed by one discharging phase, with idle intervals. The model picks the most profitable timing with perfect foresight. No overnight carry. Gross trading margin excludes fees, degradation and capital costs. Historical prices stay fixed as capacity changes, so large fleets can overstate earnings and create new load peaks.</p>
 <p>The same dispatch drives all results. Peak reduction measures the drop in maximum positive residual load. BESS unavailable removes a share of equal units. The capacity credit comparison uses installed power.</p>
 <p>Fossil displacement is an estimate. Changes in positive demand after renewables are assigned to fossil generation (B02–B08), bounded below by zero. Grid charging can raise fossil demand. BESS only compares the same renewable fleet with and without storage. Total compares the full scenario with observed generation. Negative displacement means additional fossil output.</p>
@@ -154,23 +153,36 @@ const el=id=>document.getElementById(id);
 const formatter=new Intl.NumberFormat('en-GB',{maximumFractionDigits:1});
 const fmt=x=>formatter.format(x);
 const gw=n=>n.toFixed(2);
-let annual={},frame=null;
+let startFleet,endFleet,baseline,frame=null;
 function queueRender(){
   if(frame===null)frame=requestAnimationFrame(()=>{frame=null;render()});
 }
 const options=[
- ['power','Power','GW',0,400,20,1],['capacity','Usable energy','GWh',0,4000,80,5],
+ ['power','Total power','GW',0,500,0,0.01],['capacity','Energy','GWh',0,5000,0,0.01],
  ['eff','Round-trip efficiency','%',60,100,92,1],
  ['offline','BESS unavailable','%',0,100,0,1],
- ['solar','Add solar','GW',0,200,0,1],['wind','Add wind','GW',0,200,0,1]];
+ ['solar','Total solar','GW',0,500,0,0.01],['wind','Total wind','GW',0,500,0,0.01]];
 for(const [id,title,unit,min,max,value,step] of options){
   el(['solar','wind'].includes(id)?'renewables':'battery').insertAdjacentHTML('beforeend',
-    '<label><span class="line">'+title+'<output id="'+id+'Val"></output></span><input id="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'">'+(['solar','wind'].includes(id)?'<small id="'+id+'Total"></small>':'')+'</label>' );
+    '<label><span class="line">'+title+'<output id="'+id+'Val"></output></span><input id="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'">'+(['solar','wind','power','capacity'].includes(id)?'<small id="'+id+'Total"></small>':'')+'</label>' );
   el(id).oninput=()=>{el(id+'Val').value=el(id).value+' '+unit;queueRender()};
   el(id).onchange=render;
 }
 el('largeCase').onclick=()=>{el('power').value='400';el('capacity').value='4000';render()};
-el('reset').onclick=()=>{el('threshold').value='10';el('level').value='50';el('rating').value='100';el('base').value='2025';for(const [id,,,,,value] of options)el(id).value=value;render()};
+function setFleet(){
+  const m=el('month').value==='all'?12:+el('month').value;
+  if(!startFleet||!endFleet)return;
+  const value=k=>+gw(m===12?endFleet[k]:startFleet[k]+(endFleet[k]-startFleet[k])*m/12);
+  baseline={solar:value('solar'),wind:value('wind'),power:value('storage'),estimated:m!==12};
+  baseline.capacity=+gw(2*baseline.power);
+  for(const key of ['solar','wind','power','capacity'])el(key).value=String(baseline[key]);
+  el('source').textContent=m===12?'ENTSO-E · 1 Jan 2026':'Estimated · '+new Date(Date.UTC(2025,m,0)).toLocaleDateString('en-GB',{timeZone:'UTC'})+' · interpolated';
+}
+el('reset').onclick=()=>{
+  el('threshold').value='10';el('level').value='50';el('rating').value='100';
+  for(const [id,,,,,value] of options)el(id).value=value;
+  setFleet();render();
+};
 let plots={},data=[],yearResult,yearChart;
 function chart(id,labels,sets){
   const datasets=sets.map(([label,data,color,fill=false])=>({label,data,borderColor:color,backgroundColor:color+'a0',fill,pointRadius:0,borderWidth:2}));
@@ -407,8 +419,8 @@ function updateTimeline(){
 function renderPeak(cfg,rows,period,full){
   const key=JSON.stringify(cfg);
   if(key!==peakKey){
-    const solar=(cfg.base.solar+cfg.solar)/cfg.historical.solar-1;
-    const wind=(cfg.base.wind+cfg.wind)/cfg.historical.wind-1;
+    const solar=cfg.solar/cfg.historical.solar-1;
+    const wind=cfg.wind/cfg.historical.wind-1;
     const profile=peakValid.map(x=>x.residual-x.solar*solar-x.wind*wind);
     peakResult=priceDispatch(profile,peakValid,cfg.power,cfg.capacity,cfg.eff/100);
     Object.assign(peakResult,{profile,installed:cfg.installed});
@@ -470,7 +482,16 @@ async function loadYear(){
     if(input.prices?.length!==35040||!input.prices.some(Number.isFinite)){
       status('Day-ahead prices unavailable. Please reload later.',true);return;
     }
-    annual=await fetch('/api/capacity').then(r=>r.json()).catch(()=>({}));
+    const annual=await fetch('/api/capacity').then(r=>r.ok?r.json():null).catch(()=>null);
+    startFleet=fleet(annual?.[2025]);
+    endFleet=fleet(annual?.[2026]);
+    if(!startFleet||!endFleet)return status('ENTSO-E installed capacity unavailable. Please reload later.',true);
+    if(startFleet.storage==null||endFleet.storage==null){
+      startFleet.storage=endFleet.storage=0;
+      el('power').dataset.missing='true';
+    }
+    setFleet();
+    if(link.get('battery')==='400x10'){el('power').value='400';el('capacity').value='4000'}
     const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',month:'2-digit',day:'2-digit'});
     data=yearRows(input.rows);
     for(let i=0;i<data.length;i+=4){
@@ -512,29 +533,20 @@ function render(){
     return status('No prices for this period.',true);
   }
   status('ENTSO-E · DE-LU · '+(full?'2025':'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[+month-1]+' 2025'));
-  const reference=el('base').value;
-  cfg.historical=fleet(annual[2025]);
-  cfg.base=fleet(annual[reference]);
-  const available=!!(cfg.historical&&cfg.base);
-  el('source').textContent=available?
-    'Storage in '+reference+' (B25) · '+(cfg.base.storage==null?'unreported':gw(cfg.base.storage)+' GW'):
-    'Annual capacity unavailable. Showing observed profiles only.';
-  for(const key of ['solar','wind']){
-    el(key).disabled=!available;
-    el(key+'Total').textContent=available?gw(cfg.base[key])+' + '+cfg[key]+' = '+gw(cfg.base[key]+cfg[key])+' GW':'—';
+  cfg.historical=baseline;
+  for(const key of ['solar','wind','power','capacity']){
+    const unit=key==='capacity'?' GWh':' GW';
+    const delta=+el(key).value-baseline[key];
+    const label=key==='capacity'?'2 h assumption ':key==='power'?(baseline.estimated?'Est. B25 ':'B25 storage '):baseline.estimated?'Estimated ':'Installed ';
+    el(key+'Total').textContent=(key==='power'||key==='capacity')&&el('power').dataset?.missing?'Scenario only · B25 unavailable':label+gw(baseline[key])+unit+
+      (Math.abs(delta)<.005?'':' · '+(delta>0?'+':'')+gw(delta)+unit);
   }
-  if(!available){cfg.solar=cfg.wind=0;cfg.base=cfg.historical={solar:1,wind:1}}
   renderRating();
   el('duration').textContent=cfg.installed?fmt(+el('capacity').value/cfg.installed)+' h at rated power':'No discharge power';
   renderPeak(cfg,rows,period,full);
 }
 const link=new URLSearchParams(location.search);
 if(/^(?:[1-9]|1[0-2])$/.test(link.get('month')))el('month').value=link.get('month');
-if(link.get('battery')==='400x10'){
-  el('power').value='400';
-  el('capacity').value='4000';
-}
-if(['2025','2026'].includes(link.get('base')))el('base').value=link.get('base');
-el('base').onchange=el('month').onchange=render;
+el('month').onchange=()=>{setFleet();render()};
 loadYear();
 </script></body></html>
