@@ -418,8 +418,11 @@ function marginalPrice(curve,row,q){
   return curve(q,row.month)+delta*weight;
 }
 
-// Fixed historical net imports and non-fossil output. Negative thermal
-// requirement represents spill. Only positive demand can absorb discharge.
+// Keep other output and trade fixed except that local wind/solar surplus
+// may be absorbed instead of exported. Never count that energy twice.
+function thermalNeed(x,residual){
+  return Math.max(0,x.fossil+(Math.max(0,residual)-Math.max(0,x.residual)));
+}
 function marketDispatch(profile,slots,power,capacity,eff,market){
   const n=profile.length,net=Float64Array.from(profile),cash=new Float64Array(n);
   const soc=new Float64Array(n+1),fossil=new Float64Array(n).fill(NaN);
@@ -428,13 +431,23 @@ function marketDispatch(profile,slots,power,capacity,eff,market){
   for(let a=0,b;a<n;a=b){
     b=a+1;
     while(b<n&&slots[b].month===slots[a].month&&slots[b].day===slots[a].day)b++;
+    // Valley-filling guardrails are relative to the renewable scenario,
+    // before storage. They constrain purchases, never the recorded data.
+    let dailyResidual=0,dailyThermal=0;
+    for(let i=a;i<b;i++){
+      const x=slots[i];
+      if(!Number.isFinite(x.fossil))continue;
+      dailyResidual=Math.max(dailyResidual,profile[i]);
+      dailyThermal=Math.max(dailyThermal,thermalNeed(x,profile[i]));
+    }
     const buys=[],sells=[];
     for(let i=a;i<b;i++){
       const x=slots[i],limit=limits[x.month];
       if(!limit||!Number.isFinite(x.fossil)||!Number.isFinite(x.price)||!power||!capacity)continue;
-      const base=profile[i],need=x.fossil+(base-x.residual);
-      const headroom=Math.max(x.fossil,limit.available)-need;
-      const charge=Math.min(power,capacity*4/eff,headroom);
+      const base=profile[i],need=thermalNeed(x,base);
+      const ceiling=Math.min(dailyThermal,Math.max(x.fossil,limit.available));
+      const headroom=Math.max(0,x.residual)+ceiling-x.fossil-base;
+      const charge=Math.min(power,capacity*4/eff,headroom,dailyResidual-base);
       const discharge=Math.min(power,capacity*4,need,base);
       // Conservative end-of-block bid prices. Each offer is in delivered
       // GWh, so losses are paid on the charging side only.
@@ -499,7 +512,7 @@ function marketDispatch(profile,slots,power,capacity,eff,market){
         cash[i]=-flow*250*price[i];
       }
       if(!Number.isFinite(x.fossil)||!limits[x.month])continue;
-      const need=Math.max(0,x.fossil+(net[i]-x.residual));
+      const need=thermalNeed(x,net[i]);
       fossil[i]=Math.min(need,Math.max(x.fossil,limits[x.month].available));
       shortfall[i]=need-fossil[i];
     }
