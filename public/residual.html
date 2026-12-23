@@ -67,16 +67,18 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 <p id="comparison"></p></article>
 <div class="layout"><aside class="box"><div class="line"><h2>Additional BESS</h2><button id="reset">Reset</button></div>
 <div class="controls" id="battery"></div>
+<p class="note">Offline units reduce both power and energy. At 0% the full fleet operates.</p>
+<p id="online" style="color:#51e3ce;margin:5px 0 12px"></p>
 <div class="line"><button id="largeCase">400 GW × 10 h</button><a id="hoursLink" href="#bands">Capacity hours ↓</a></div>
 <p class="note" id="duration"></p>
-<div id="ratingBox">
-<div class="line"><label for="rating"><b>De-rating factor</b></label><output id="factor"></output></div>
+<details id="ratingBox"><summary>Capacity market comparison</summary>
+<div class="line"><label for="rating"><b>Capacity credit factor</b></label><output id="factor"></output></div>
 <p class="note">The share of battery power counted as firm capacity. This setting only changes the comparison.</p>
 <input id="rating" type="range" min="0" max="100" step="1" value="100">
 <p id="firm"></p>
 <div id="creditCompare"><div class="line">Annual peak reduction <b id="yearDelta"></b></div>
-<div class="line note">Share of battery power <b id="computed"></b></div>
-</div></div>
+<div class="line note">Share of installed power <b id="computed"></b></div>
+</div></details>
 <hr>
 <h2>Additional renewables</h2>
 <label>Installed base <select id="base"><option value="2025">2025</option><option value="2026">2026</option></select></label>
@@ -107,7 +109,7 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 </section>
 <details id="peakNotes" class="box"><summary>Data &amp; method</summary>
 <p>Hours above the lower edge count 0.25 h per qualifying interval. Full-load hours divide the energy within a band by its width. The table measures demand for capacity across all sources.</p>
-<p>The peak reduction factor is the annual drop in peak load divided by added battery power. The de-rating slider sets the assumed capacity credit independently of dispatch.</p>
+<p>The peak reduction factor is the annual drop in peak load divided by added battery power. BESS unavailable removes a constant share of identical units for the entire year. Capacity market credit is calculated separately on installed power.</p>
 <p>ENTSO-E A65 load minus A75 solar and wind. Actual uses measured output. Before BESS includes the selected wind and solar fleet. After BESS adds the simulated battery. The scenario scales each 2025 profile by the selected A68 fleet plus added GW divided by 2025 capacity. Wind keeps the observed mix. Other flexibility is not re-optimised.</p>
 <p>With perfect foresight over 2025, the battery minimises the highest positive residual load, then minimises throughput and the load ceiling during charging. It charges as late as feasible under these constraints. The grid can supply charging from any source. Losses apply on charge. January and December share the same boundary charge. No simultaneous charging and discharging.</p>
 <p>Months show slices of the annual plan. A monthly peak can rise during charging. The model does not optimise prices, power plant operation or cross-border flows. A lower peak does not establish a saving in fuel, emissions or firm capacity.</p>
@@ -151,6 +153,7 @@ function queueRender(){
 const options=[
  ['power','Power','GW',0,400,20,1],['capacity','Usable energy','GWh',0,4000,80,5],
  ['eff','Round-trip efficiency','%',60,100,92,1],
+ ['offline','BESS unavailable','%',0,100,0,1],
  ['solar','Add solar','GW',0,200,0,1],['wind','Add wind','GW',0,200,0,1]];
 for(const [id,title,unit,min,max,value,step] of options){
   el(['solar','wind'].includes(id)?'renewables':'battery').insertAdjacentHTML('beforeend',
@@ -225,7 +228,7 @@ function scheduleYear(cfg,available){
   yearTimer=setTimeout(()=>{
     const r=yearResult=yearStats(data,cfg);
     const ref=available?el('base').value+' fleet':'Observed fleet';
-    el('yearStatus').textContent=ref+' · '+cfg.power+' GW / '+cfg.capacity+' GWh added';
+    el('yearStatus').textContent=ref+' · '+cfg.power+' GW / '+cfg.capacity+' GWh available';
     if(!r.covered)return;
     el('yearBody').hidden=false;
     el('yearBody').style.opacity='1';
@@ -244,7 +247,8 @@ const colors=['#ffab72','#84a9ff','#51e3ce'];
 let peakResult,peakKey,peakChart,peakSeries,peakRows,peakValid;
 function compareCredit(){
   if(!peakResult)return;
-  const {factor,reduction}=peakResult;
+  const {reduction,installed}=peakResult;
+  const factor=installed?100*reduction/installed:null;
   el('computed').textContent=factor==null?'—':fmt(factor)+'%';
   el('yearDelta').textContent=gw(reduction)+' GW';
 }
@@ -294,7 +298,7 @@ function renderPeak(cfg,rows,period,full){
     const wind=(cfg.base.wind+cfg.wind)/cfg.historical.wind-1;
     const profile=peakValid.map(x=>x.residual-x.solar*solar-x.wind*wind);
     peakResult=peakDispatch(profile,cfg.power,cfg.capacity,cfg.eff/100);
-    Object.assign(peakResult,{profile,power:cfg.power});
+    Object.assign(peakResult,{profile,installed:cfg.installed});
     peakKey=key;
   }
   const r=peakResult;
@@ -361,6 +365,12 @@ async function loadYear(){
 function render(){
   const cfg={};
   for(const [id,,unit] of options){cfg[id]=+el(id).value;el(id+'Val').value=cfg[id]+' '+unit}
+  // Unavailable units cannot charge, discharge or store energy. Keep rated duration.
+  cfg.installed=cfg.power;
+  const share=(100-cfg.offline)/100;
+  cfg.power*=share;
+  cfg.capacity*=share;
+  el('online').textContent=fmt(cfg.power)+' GW / '+fmt(cfg.capacity)+' GWh available';
   const month=el('month').value,full=month==='all';
   if(!peakRows)return;
   const peak=el('mode').value!=='fossil';
@@ -388,7 +398,7 @@ function render(){
   if(!available){cfg.solar=cfg.wind=0;cfg.base=cfg.historical={solar:1,wind:1}}
   if(peak){
     renderRating();
-    el('duration').textContent=cfg.power?fmt(cfg.capacity/cfg.power)+' h at rated power':'No discharge power';
+    el('duration').textContent=cfg.installed?fmt(+el('capacity').value/cfg.installed)+' h at rated power':'No discharge power';
     return renderPeak(cfg,rows,period,full);
   }
   const preceding=full?[]:data.filter(x=>!x.missing&&x.month<+month);
@@ -416,7 +426,7 @@ function render(){
   const energy=values=>values.reduce((sum,v)=>sum+(v??0),0);
   const title={fossil:'Fossil generation',residual:'Positive residual load',gap:'Positive renewable gap'}[metric];
   el('impact').textContent=title+' · '+fmt(energy(before))+' → '+fmt(energy(after))+' GWh';
-  el('limit').textContent=!cfg.power||!cfg.capacity?'Set both power and usable energy to dispatch the battery.':
+  el('limit').textContent=cfg.offline===100?'Entire fleet offline.':!cfg.power||!cfg.capacity?'Set both power and usable energy to dispatch the battery.':
     !r.start&&!r.charged?'The battery starts empty. No usable renewable surplus was available to charge it.':
     r.discharged && !trace.at(-1).soc && !r.charged?'The starting energy was used up and no renewable surplus replenished it.':
     !r.discharged?'No subsequent fossil output available to displace.':
