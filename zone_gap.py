@@ -129,6 +129,14 @@ def build(folder, code, year, end, key, month=0):
         end=min(end,dt.date(year+month//12,month%12+1,1))
     elif cached.get('days'):
         start = max(start,dt.date.fromisoformat(cached['end'])-dt.timedelta(days=2))
+    if month:
+        # Restrict repairs to the span containing incomplete days.
+        gaps = [dt.date.fromisoformat(f'{year}-{day}')
+                for day,(_,valid,total) in cached.get('days',{}).items()
+                if int(day[:2]) == month and valid < total]
+        if gaps:
+            start=max(start,min(gaps)-dt.timedelta(days=1))
+            end=min(end,max(gaps)+dt.timedelta(days=2))
     a,b = midnight(start),midnight(end)
     series = {}
     for fuel in ['load','B16','B19']+(['B18'] if code in OFFSHORE else []):
@@ -154,7 +162,7 @@ def build(folder, code, year, end, key, month=0):
             days[day]=entry
     result = dict(end=cached['end'] if month else str(end),fuels=list(series),days=days)
     save(file,result)
-    for part in folder.glob(f'{code}-{year}-*.part'):
+    for part in folder.glob(f'{code}-{year}-*-{a}-{b}.part'):
         part.unlink()
     return result
 
@@ -183,10 +191,18 @@ def tasks(folder,today,now,history):
                     if valid<total:
                         m=int(day[:2])
                         bad[m]=bad.get(m,0)+total-valid
-                for m,missing in bad.items():
+                # First repair years close to publication, then improve
+                # already published years. Keep new daily imports ahead.
+                expected=(midnight(end)-midnight(dt.date(year,1,1)))//900
+                needed=sum(bad.values())-expected//100
+                first=True
+                for m,missing in sorted(bad.items(),key=lambda item:-item[1]):
                     tag=f'{name}-{m}'
                     if history.get(tag,0)<=now:
-                        due.append((2,-missing,tag,code,year,end,m))
+                        priority=2 if needed>0 else 3
+                        rank=(0 if first and missing>=needed else 1,max(0,needed),-year,-missing)
+                        first=False
+                        due.append((priority,rank,tag,code,year,end,m))
                 continue
             if history.get(name,0)<=now:
                 due.append((1 if not row.get('days') else 0,history.get(name,0),name,code,year,end,month))
