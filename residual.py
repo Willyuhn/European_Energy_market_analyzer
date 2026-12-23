@@ -50,11 +50,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def download(kind, start, end, key):
+def download(kind, start, end, key, zone=ZONE, fuel=None):
     stamp = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y%m%d%H%M")
     domain = "in_Domain" if kind in ("A75","A68") else "outBiddingZone_Domain"
-    params = {"documentType": kind, "processType": "A33" if kind == "A68" else "A16", domain: ZONE,
+    params = {"documentType": kind, "processType": "A33" if kind == "A68" else "A16", domain: zone,
               "periodStart": stamp(start), "periodEnd": stamp(end), "securityToken": key}
+    if fuel:
+        params["psrType"] = fuel
     url = "https://web-api.tp.entsoe.eu/api?" + urllib.parse.urlencode(params)
     with urllib.request.build_opener(NoRedirect()).open(url, timeout=34) as response:
         return response.read(12_000_000)
@@ -64,7 +66,7 @@ def stamp(s):
     return int(dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp())
 
 
-def parse(xml, kind, start, end):
+def parse(xml, kind, start, end, zone=ZONE):
     root = ET.fromstring(xml)
     for tag in root.iter():
         tag.tag = tag.tag.split("}")[-1]
@@ -72,7 +74,7 @@ def parse(xml, kind, start, end):
     for ts in root.findall(".//TimeSeries"):
         direction = "in" if kind == "A75" else "out"
         area = ts.findtext(direction + "BiddingZone_Domain.mRID")
-        if area != ZONE:  # excludes storage consumption
+        if area != zone:  # excludes storage consumption
             continue
         code = ts.findtext("MktPSRType/psrType") if kind == "A75" else "load"
         if not code or ts.findtext("quantity_Measure_Unit.name") != "MAW":
