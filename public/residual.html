@@ -63,7 +63,7 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 .shiftKey span:nth-child(3){color:#73eed2;--shade:#34d399a8}
 </style></head>
 <body><nav><a href="/#dashboard"><b>enerlyzer</b></a><a href="/#dashboard">← Solar dashboard</a></nav>
-<main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; BESS</h1><p class="note">Load levelling · Residual load as price proxy · Max. 1 cycle per day</p></div>
+<main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; BESS</h1><p class="note">Historical day-ahead prices · Price taker · Up to one cycle per day</p></div>
 <div class="line"><label>Data year <select id="year"><option>2025</option></select></label>
 <label>Month <select id="month"><option value="all">Full year</option><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select></label></div></header>
 <p id="status" role="status">Loading ENTSO-E…</p>
@@ -71,10 +71,11 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 <div class="annualNumbers" id="peakCards" aria-live="polite">
 <div>Actual peak<strong id="peakHistory"></strong></div>
 <div>Peak before BESS<strong id="peakBase"></strong></div>
-<div>BESS peak reduction<strong id="peakDelta"></strong></div>
+<div><span id="peakEffect">BESS peak reduction</span><strong id="peakDelta"></strong></div>
 <div><span id="peakLabel"></span><strong id="peakLeft"></strong></div>
 </div>
 <div class="annualNumbers" id="effects">
+<div>Gross trading margin<strong id="margin"></strong></div>
 <div>Fossil displacement · BESS only<strong id="bessSaving"></strong></div>
 <div>Fossil displacement · incl. wind &amp; solar<strong id="totalSaving"></strong></div>
 <div>Fossil remaining · estimate<strong id="remaining"></strong></div>
@@ -104,7 +105,8 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 <div class="line"><h2 id="timelineTitle"></h2><select id="focusDay" aria-label="Show month, week or day"></select></div>
 <div class="shiftKey"><span>Wind &amp; solar impact</span><span id="chargeKey">↑ BESS charging</span><span id="dischargeKey">↓ BESS discharging</span></div>
 <div class="plot"><canvas id="timeline" role="img" aria-label="Quarter-hourly residual load in GW"></canvas></div>
-<p class="note">15 min · Berlin time · Charging raises residual load, discharging lowers it.</p>
+<div class="line"><h2>Day-ahead price · €/MWh</h2><small>15 min · Berlin time</small></div>
+<div class="plot" style="height:145px"><canvas id="pricePlot" aria-label="Day-ahead prices in euros per megawatt-hour"></canvas></div>
 <hr></div>
 <div class="line"><h2>Residual load duration curve · GW</h2><span class="tag" id="peakPeriod"></span></div>
 <p class="note">Demand minus wind and solar · Below zero = surplus</p>
@@ -140,13 +142,13 @@ th,td{text-align:right;border-bottom:1px solid #283548;padding:10px 6px}th:first
 </section>
 <details id="peakNotes" class="box"><summary>Data &amp; method</summary>
 <p>ENTSO-E A65 load minus A75 wind and solar. A68 installed capacity scales the measured profiles. All scenarios use the same local 2025 quarter-hours.</p>
-<p>Daily load levelling uses residual load as a price proxy. The model minimises the sum of squared residual loads after charging and discharging. It assumes perfect foresight within each Berlin calendar day and no overnight carry. Each day starts and ends empty. Delivery is limited to one equivalent full cycle. Losses apply on charge.</p>
+<p>The battery buys at low DE-LU day-ahead prices and sells later at higher effective value after charging losses. Each Berlin calendar day allows one charging phase followed by one discharging phase, with idle intervals. The model picks the most profitable timing with perfect foresight. No overnight carry. Gross trading margin excludes fees, degradation and capital costs. Historical prices stay fixed as capacity changes, so large fleets can overstate earnings and create new load peaks.</p>
 <p>The same dispatch drives all results. Peak reduction measures the drop in maximum positive residual load. BESS unavailable removes a share of equal units. The capacity credit comparison uses installed power.</p>
 <p>Fossil displacement is an estimate. Changes in positive demand after renewables are assigned to fossil generation (B02–B08), bounded below by zero. Grid charging can raise fossil demand. BESS only compares the same renewable fleet with and without storage. Total compares the full scenario with observed generation. Negative displacement means additional fossil output.</p>
 <p>Hours count quarter-hours above each band’s lower edge. Equivalent full-load hours divide energy in the band by its width.</p>
 </details></div>
 </main>
-<script src="/storage.js?v=level1"></script>
+<script src="/storage.js?v=prices1"></script>
 <script>
 const el=id=>document.getElementById(id);
 const formatter=new Intl.NumberFormat('en-GB',{maximumFractionDigits:1});
@@ -308,7 +310,7 @@ function drawCurve(){
 }
 const localClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',
   day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});
-let timeline,monthSlots=[],focusSlots=[],clockLabels=[];
+let pricePlot,timeline,monthSlots=[],focusSlots=[],clockLabels=[];
 function drawTimeline(period,periodName){
   const first=period[0];
   if(monthSlots[0]!==first){
@@ -326,11 +328,31 @@ function drawTimeline(period,periodName){
     selectFocus();
   }else updateTimeline();
 }
+function timeAxis(){return {ticks:{autoSkip:false,color:'#a7bacd',maxRotation:0,callback:(_,i)=>{
+          const zoom=el('focusDay').value;
+          if(zoom.startsWith('w'))return !i||focusSlots[i].day!==focusSlots[i-1].day?clockLabels[i].slice(0,6):null;
+          const day=zoom!=='all';
+          if(day)return i%12===0?clockLabels[i].match(/\d\d:\d\d/)[0]:null;
+          const d=focusSlots[i].day;
+          return (!i||focusSlots[i-1].day!==d)&&(d-1)%4===0?clockLabels[i].slice(0,6):null;
+        }},grid:{color:'#233042'}}}
 function selectFocus(){
   const day=el('focusDay').value;
   const week=day.startsWith('w')?Number(day.slice(1)):0;
   focusSlots=day==='all'?monthSlots:monthSlots.filter(x=>week?x.day>=week&&x.day<week+7:x.day===+day);
   clockLabels=focusSlots.map(x=>localClock.format(x.time));
+  const prices=focusSlots.map(x=>x.price);
+  if(pricePlot){
+    pricePlot.data.labels=clockLabels;
+    pricePlot.data.datasets[0].data=prices;
+    pricePlot.update('none');
+  }else pricePlot=new Chart(el('pricePlot'),{type:'line',
+    data:{labels:clockLabels,datasets:[{label:'Day-ahead €/MWh',data:prices,pointRadius:0,
+      borderColor:'#ffd580',borderWidth:1.6,stepped:'before',spanGaps:false}]},
+    options:{animation:false,maintainAspectRatio:false,responsive:true,
+      interaction:{mode:'index',axis:'x',intersect:false},plugins:{legend:{display:false}},
+      scales:{x:timeAxis(),y:{afterFit:axis=>axis.width=52,beginAtZero:true,ticks:{color:'#ffd580'},
+      grid:{color:c=>c.tick.value===0?'#99abc0':'#273548'}}}}});
   updateTimeline();
 }
 el('focusDay').onchange=selectFocus;
@@ -374,19 +396,11 @@ function updateTimeline(){
             const delta=peakResult.profile[x.index]-x.residual;
             const flow=peakResult.net[x.index]-peakResult.profile[x.index];
             const action=Math.abs(flow)<1e-8?'BESS idle':(flow>0?'↑ Charging   +':'↓ Discharging   −')+gw(Math.abs(flow))+' GW';
-            return ['Wind & solar impact   '+(delta>0?'+':'')+gw(delta)+' GW',action];
+            return [Number.isFinite(x.price)?gw(x.price)+' €/MWh':'Price unavailable','Wind & solar impact   '+(delta>0?'+':'')+gw(delta)+' GW',action];
           }
         }}},
       scales:{
-        x:{ticks:{autoSkip:false,color:'#a7bacd',maxRotation:0,callback:(_,i)=>{
-          const zoom=el('focusDay').value;
-          if(zoom.startsWith('w'))return !i||focusSlots[i].day!==focusSlots[i-1].day?clockLabels[i].slice(0,6):null;
-          const day=zoom!=='all';
-          if(day)return i%12===0?clockLabels[i].match(/\d\d:\d\d/)[0]:null;
-          const d=focusSlots[i].day;
-          return (!i||focusSlots[i-1].day!==d)&&(d-1)%4===0?clockLabels[i].slice(0,6):null;
-        }},grid:{color:'#233042'}},
-        y:{beginAtZero:true,ticks:{color:'#a7bacd'},grid:{color:c=>c.tick.value===0?'#99abc0':'#273548'}}
+        x:timeAxis(),y:{afterFit:axis=>axis.width=52,beginAtZero:true,ticks:{color:'#a7bacd'},grid:{color:c=>c.tick.value===0?'#99abc0':'#273548'}}
       }}});
 }
 
@@ -396,7 +410,7 @@ function renderPeak(cfg,rows,period,full){
     const solar=(cfg.base.solar+cfg.solar)/cfg.historical.solar-1;
     const wind=(cfg.base.wind+cfg.wind)/cfg.historical.wind-1;
     const profile=peakValid.map(x=>x.residual-x.solar*solar-x.wind*wind);
-    peakResult=levelDispatch(profile,peakValid,cfg.power,cfg.capacity,cfg.eff/100);
+    peakResult=priceDispatch(profile,peakValid,cfg.power,cfg.capacity,cfg.eff/100);
     Object.assign(peakResult,{profile,installed:cfg.installed});
     peakKey=key;
   }
@@ -405,12 +419,18 @@ function renderPeak(cfg,rows,period,full){
   const start=rows[0].index,end=start+rows.length;
   peakSeries=[rows.map(x=>x.residual),r.profile.slice(start,end),r.net.subarray(start,end)];
   const peaks=peakSeries.map(a=>Math.max(0,...a));
+  el('level').max=Math.max(100,Math.ceil(Math.max(...peaks)));
   el('peakPeriod').textContent=el('bandPeriod').textContent=periodName;
   el('peakLabel').textContent='Peak after BESS · '+periodName;
   el('peakLeft').textContent=gw(peaks[2])+' GW';
   el('peakBase').textContent=gw(peaks[1])+' GW';
   el('peakHistory').textContent=gw(peaks[0])+' GW';
-  el('peakDelta').textContent=gw(peaks[1]-peaks[2])+' GW';
+  el('peakEffect').textContent=peaks[1]+.005<peaks[2]?'BESS peak increase':'BESS peak reduction';
+  el('peakDelta').textContent=gw(Math.abs(peaks[1]-peaks[2]))+' GW';
+  el('peakDelta').style.color=peaks[1]+.005<peaks[2]?'#ffab72':'';
+  const gross=r.cash.subarray(start,end).reduce((sum,v)=>sum+v,0);
+  el('margin').textContent=gross>=1e6?'€'+gw(gross/1e6)+'m':'€'+fmt(gross);
+
 
   compareCredit();
   status('ENTSO-E · DE-LU · '+periodName);
@@ -421,30 +441,35 @@ function renderPeak(cfg,rows,period,full){
   renderFossil(rows,r,periodName);
   const labels=full?'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' '):
     Array.from({length:period.at(-1).day},(_,i)=>String(i+1));
-  let charged=0,delivered=0;
+  let charged=0,delivered=0,cost=0,revenue=0;
   const bars=peakSeries.slice(1).map((a,i)=>[i?'After BESS':'Before BESS',labels.map(()=>null),colors[i+1]]);
   rows.forEach((x,i)=>{
     const j=(full?x.month:x.day)-1;
     bars.forEach((b,k)=>b[1][j]=Math.max(b[1][j]??0,peakSeries[k+1][i]));
     const change=(peakSeries[2][i]-peakSeries[1][i])/4;
+    if(change>0)cost-=r.cash[start+i];else revenue+=r.cash[start+i];
     charged+=Math.max(0,change);
     delivered+=Math.max(0,-change);
   });
   el('profileTitle').textContent=(full?'Monthly':'Daily')+' peak residual load · GW';
   chart('peakProfile',labels,bars);
   el('peakFlow').innerHTML=[['Charged',fmt(charged)],['Delivered',fmt(delivered)],
-    ['Losses',fmt(charged*(1-cfg.eff/100))]]
-    .map(([label,v])=>'<span>'+label+'<b>'+v+' GWh</b></span>').join('');
+    ['Losses',fmt(charged*(1-cfg.eff/100))],
+    ['Avg. buy',charged>0?gw(cost/(1000*charged)):'—'],['Avg. sell',delivered>0?gw(revenue/(1000*delivered)):'—']]
+    .map(([label,v],i)=>'<span>'+label+'<b>'+v+(i<3?' GWh':' €/MWh')+'</b></span>').join('');
 }
 async function loadYear(){
   try{
-    const response=await fetch('/api/operating-year');
+    const response=await fetch('/api/operating-year?prices=1');
     if(response.status===202){
       status('Preparing 2025 data…');
       setTimeout(loadYear,30000);return;
     }
     const input=await response.json();
     if(!response.ok||input.year!==2025||input.rows?.length!==35040||!Number.isFinite(input.start))throw Error();
+    if(input.prices?.length!==35040||!input.prices.some(Number.isFinite)){
+      status('Day-ahead prices unavailable. Please reload later.',true);return;
+    }
     annual=await fetch('/api/capacity').then(r=>r.json()).catch(()=>({}));
     const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',month:'2-digit',day:'2-digit'});
     data=yearRows(input.rows);
@@ -455,9 +480,9 @@ async function loadYear(){
     peakValid=[];
     peakRows=input.rows.map(([load,solar,wind],i)=>{
       const {day,month}=data[i];
-      const time=(input.start+900*i)*1000;
-      if(![load,solar,wind].every(Number.isFinite))return {day,month,time,missing:true};
-      const row={...data[i],day,month,time,index:peakValid.length,solar:solar/1000,wind:wind/1000,residual:(load-solar-wind)/1000};
+      const time=(input.start+900*i)*1000,price=input.prices[i];
+      if(![load,solar,wind].every(Number.isFinite))return {day,month,time,price,missing:true};
+      const row={...data[i],day,month,time,price,index:peakValid.length,solar:solar/1000,wind:wind/1000,residual:(load-solar-wind)/1000};
       peakValid.push(row);
       return row;
     });
@@ -482,6 +507,10 @@ function render(){
   const rows=period.filter(x=>!x.missing);
   el('results').hidden=!rows.length;
   if(!rows.length)return status('No observations for this period.',true);
+  if(!rows.some(x=>Number.isFinite(x.price))){
+    el('results').hidden=true;
+    return status('No prices for this period.',true);
+  }
   status('ENTSO-E · DE-LU · '+(full?'2025':'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[+month-1]+' 2025'));
   const reference=el('base').value;
   cfg.historical=fleet(annual[2025]);
