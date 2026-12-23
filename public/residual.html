@@ -32,10 +32,6 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 @media(max-width:950px){#effects{grid-template-columns:1fr 1fr}#effects section:first-child{grid-column:1/-1}}
 @media(max-width:520px){#effects{gap:7px}#effects section{padding:10px}#effects h2{font-size:13px}#effects strong{font-size:clamp(14px,4vw,19px)}.comparison{font-size:12px}}
 
-#comparison{font-size:14px;color:#c1cedf}
-#ratingBox{margin:12px 0;padding:12px;background:#0d1520;border-radius:10px}
-#firm{font-weight:600;font-size:14px;color:#c6d6e8}
-#ratingBox .note{margin-top:5px}
 #status{font-size:13px;color:#a7bacd}
 #peakFlow{display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between}
 #peakFlow b{display:block;color:#eef3fb;font-size:15px;font-variant-numeric:tabular-nums}
@@ -46,7 +42,6 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 #yearStatus,#lastFive{margin:12px 0}#thresholdHours{color:#51e3ce}
 [hidden]{display:none!important}
 #peakView{min-width:0}#timePanel{margin-bottom:14px}
-#creditCompare{margin-top:12px;border-top:1px solid #283548;padding-top:10px}#creditCompare b{color:#51e3ce}
 #timePanel .plot{height:clamp(280px,38vh,420px)}
 #timePanel select{font-size:14px;padding:7px}
 #inputs.monthly{display:flex;flex-direction:column}
@@ -81,14 +76,6 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <p id="online" style="color:#51e3ce;margin:5px 0 12px"></p>
 <div class="line"><button id="largeCase">400 GW × 10 h</button><a id="hoursLink" href="#yearPanel">Fossil hours ↓</a></div>
 <p class="note" id="duration"></p>
-<details id="ratingBox"><summary>Capacity market comparison</summary>
-<div class="line"><label for="rating"><b>Capacity credit factor</b></label><output id="factor"></output></div>
-<p class="note">The share of battery power counted as firm capacity. This setting only changes the comparison.</p>
-<input id="rating" type="range" min="0" max="100" step="1" value="100">
-<p id="firm"></p>
-<div id="creditCompare"><div class="line">Annual peak reduction <b id="yearDelta"></b></div>
-<div class="line note">Share of installed power <b id="computed"></b></div>
-</div></details>
 <hr>
 <div id="expansion"><h2>Renewable fleet</h2>
 <div class="controls" id="renewables"></div>
@@ -123,7 +110,6 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <details id="peakNotes" class="box"><summary>Data &amp; method</summary>
 <p>ENTSO-E A65 load minus A75 wind and solar. ENTSO-E A68 totals for DE-LU on 1 January 2026 represent end-2025. January–November use linear interpolation between 1 January 2025 and 1 January 2026 in equal monthly steps. B25 storage power is a proxy for BESS. Energy assumes 2 h initially. Wind combines onshore and offshore. Scenario totals scale measured DE-LU generation relative to these defaults. The selected battery fleet is simulated once against demand minus solar and wind. All scenarios use the same local 2025 quarter-hours.</p>
 <p>The battery buys at low DE-LU day-ahead prices and sells later at higher effective value after charging losses. Each Berlin calendar day allows one charging phase followed by one discharging phase, with idle intervals. The model picks the most profitable timing with perfect foresight. No overnight carry. Historical prices stay fixed as capacity changes, so large fleets can overstate earnings and create new load peaks.</p>
-<p>The same dispatch drives all results. Peak reduction measures the drop in maximum positive residual load. BESS unavailable removes a share of equal units. The capacity credit comparison uses installed power.</p>
 <p>Backup capacity requirement is the highest quarter-hourly fossil output in the selected period, observed before and estimated after applying the solar, wind and BESS settings. Changes in positive demand after renewables are assigned to fossil generation (B02–B08), bounded below by zero. Grid charging can raise fossil demand. Fossil displacement equals observed fossil generation minus fossil remaining in the scenario. Negative displacement means additional fossil output.</p>
 </details></div>
 </main>
@@ -159,20 +145,12 @@ function setFleet(){
   el('source').textContent=m===12?'ENTSO-E · 1 Jan 2026':'Estimated · '+new Date(Date.UTC(2025,m,0)).toLocaleDateString('en-GB',{timeZone:'UTC'})+' · interpolated';
 }
 el('reset').onclick=()=>{
-  el('threshold').value='10';el('rating').value='100';
+  el('threshold').value='10';
   for(const [id,,,,,value] of options)el(id).value=value;
   setFleet();render();
 };
 let data=[],yearResult,yearChart;
 function status(message,warn=false){el('status').textContent=message;el('status').className=warn?'warn':''}
-function renderRating(){
-  compareCredit();
-  const power=+el('power').value;
-  const credit=Number(el('rating').value);
-  el('factor').value=credit+'%';
-  el('firm').textContent=fmt(power)+' GW × '+credit+'% = '+fmt(power*credit/100)+' GW credited';
-}
-el('rating').oninput=renderRating;
 const hoursFmt=new Intl.NumberFormat('en-GB',{maximumFractionDigits:2});
 const h=n=>hoursFmt.format(n)+' h';
 function updateThreshold(){
@@ -242,13 +220,6 @@ function renderFossil(rows,r,periodName){
 }
 const colors=['#ffab72','#84a9ff','#51e3ce'];
 let peakResult,peakKey,peakRows,peakValid;
-function compareCredit(){
-  if(!peakResult)return;
-  const {reduction,installed}=peakResult;
-  const factor=installed?100*reduction/installed:null;
-  el('computed').textContent=factor==null?'—':fmt(factor)+'%';
-  el('yearDelta').textContent=gw(reduction)+' GW';
-}
 const localClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',
   day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});
 let timeline,monthSlots=[],focusSlots=[],clockLabels=[];
@@ -340,12 +311,11 @@ function renderPeak(cfg,rows,period,full){
     const wind=cfg.wind/cfg.historical.wind-1;
     const profile=peakValid.map(x=>x.residual-x.solar*solar-x.wind*wind);
     peakResult=priceDispatch(profile,peakValid,cfg.power,cfg.capacity,cfg.eff/100);
-    Object.assign(peakResult,{profile,installed:cfg.installed});
+    peakResult.profile=profile;
     peakKey=key;
   }
   const r=peakResult;
   const periodName=full?'2025':'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[rows[0].month-1]+' 2025';
-  compareCredit();
   status('ENTSO-E · DE-LU · '+periodName);
   el('timePanel').hidden=full;
   if(!full)drawTimeline(period,periodName);
@@ -433,7 +403,6 @@ function render(){
     el(key+'Total').textContent=(key==='power'||key==='capacity')&&el('power').dataset?.missing?'Scenario only · B25 unavailable':label+gw(baseline[key])+unit+
       (Math.abs(delta)<.005?'':' · '+(delta>0?'+':'')+gw(delta)+unit);
   }
-  renderRating();
   el('duration').textContent=cfg.installed?fmt(+el('capacity').value/cfg.installed)+' h at rated power':'No discharge power';
   renderPeak(cfg,rows,period,full);
 }
