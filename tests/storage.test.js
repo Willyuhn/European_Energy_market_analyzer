@@ -75,7 +75,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
     requestAnimationFrame:fn=>pending.push(fn),
     document:{getElementById:id=>nodes[id]},Option:class {},
     Chart:class {
-      constructor(node,config){assert.equal(node.tag,'canvas'); plots[node.id]=this;this.data=config.data;this.type=config.type}
+      constructor(node,config){assert.equal(node.tag,'canvas'); plots[node.id]=this;this.data=config.data;this.type=config.type;this.options=config.options}
       update(){}
     },
     fetch:async url=>({ok:true,json:async()=>url==='/api/operating-year?prices=1'?{year:2025,demonstratedMW,prices,start:Date.UTC(2024,11,31,23)/1000,rows}:url==='/api/capacity'?{
@@ -88,7 +88,8 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.doesNotMatch(html,/Gross trading margin|id="peakCards"|id="bessSaving"/);
   assert.equal(nodes.backupBefore.textContent,'10.00 GW');
   assert.equal(+nodes.capacity.value,40);
-  assert.match(nodes.source.textContent,/1 Jan 2026/);
+  assert.doesNotMatch(html,/Highest fossil output in each month|Up to one cycle per day|hoursLink|2 h assumption|id="source"|at rated power/);
+  assert.equal(nodes.powerTotal,undefined);
   assert.equal(+nodes.offline.value,33);
   assert.match(nodes.online.textContent,/67% of the installed fleet available for day-ahead trading/);
   assert.equal(nodes.availablePower.textContent,'13.4 GW / 26.8 GWh available');
@@ -147,7 +148,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   nodes.month.value='2';nodes.month.onchange();
   assert.equal(t.labels.length,28*96);
   nodes.power.value='0';nodes.power.onchange();
-  assert.equal(nodes.duration.textContent,'No discharge power');
+  assert.equal(nodes.capacityTotal.textContent,'—');
   nodes.month.value='all';nodes.reset.onclick();
   assert.ok(plots.durationCurve);
   assert.equal(nodes.timePanel.hidden,true);
@@ -171,6 +172,18 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   nodes.threshold.value='9';nodes.threshold.oninput();
   assert.match(nodes.thresholdHours.textContent,/ h$/);
   assert.doesNotMatch(html,/largeCase|400 GW × 10 h|Offline units/);
+  nodes.power.value='100';nodes.capacity.value='200';nodes.capacity.onchange();
+  assert.equal(nodes.capacityTotal.textContent,'2 h');
+  const expected=bars.datasets[1].data[1].toFixed(2)+' GW';
+  plots.backupChart.options.onClick(null,[{index:1}]);
+  assert.equal(nodes.month.value,'2');
+  assert.equal(nodes.timePanel.hidden,false);
+  assert.equal(nodes.backupPanel.hidden,true);
+  assert.equal(nodes.backupAfter.textContent,expected);
+  assert.equal(nodes.solar.value,'500');
+  assert.equal(nodes.power.value,'100');
+  assert.equal(nodes.capacity.value,'200');
+  nodes.month.value='all';
   nodes.offline.value='0';
   nodes.reset.onclick();
   assert.equal(+nodes.offline.value,33);
@@ -187,7 +200,6 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   assert.match(nodes.solarTotal.textContent,/\+10.00 GW/);
   nodes.month.value='6';nodes.month.onchange();
   const values=()=>['solar','wind','power','capacity'].map(k=>+nodes[k].value);
-  assert.match(nodes.source.textContent,/interpolated/);
   assert.deepEqual(values(),[100,80,17,34]);
   assert.equal(t.datasets[1].data[0],t.datasets[0].data[0]);
   for(const k of ['solar','wind','power']){
@@ -195,9 +207,8 @@ test('dashboard renders, updates controls and switches from annual to daily tota
     nodes[k].value='500';
   }
   nodes.capacity.value='5000';nodes.capacity.onchange();
-  assert.equal(nodes.duration.textContent,'10 h at rated power');
+  assert.equal(nodes.capacityTotal.textContent,'10 h');
   nodes.reset.onclick();
-  assert.match(nodes.source.textContent,/interpolated/);
   assert.deepEqual(values(),[100,80,17,34]);
   nodes.month.value='all';nodes.month.onchange();
   assert.deepEqual(values(),[100,80,20,40]);
