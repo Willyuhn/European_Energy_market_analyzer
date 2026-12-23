@@ -39,7 +39,8 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 .annualNumbers strong{display:block;color:#51e3ce;font-size:25px;font-variant-numeric:tabular-nums}
 #yearStatus,#lastFive{margin:12px 0}#thresholdHours{color:#51e3ce}
 [hidden]{display:none!important}
-#peakView{min-width:0}#timePanel{margin-bottom:14px}
+#peakView{min-width:0}#timePanel,#backupPanel{margin-bottom:14px}
+#backupPanel .plot{height:clamp(265px,33vh,360px)}
 #timePanel .plot{height:clamp(280px,38vh,420px)}
 #timePanel select{font-size:14px;padding:7px}
 #inputs.monthly{display:flex;flex-direction:column}
@@ -82,6 +83,11 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <p class="note">ENTSO-E · DE-LU · Wind includes onshore and offshore.</p>
 </div></aside>
 <div id="peakView">
+<section class="box" id="backupPanel" hidden>
+<div class="line"><h2>Backup capacity requirement by month</h2><span class="tag">2025</span></div>
+<p class="note">Highest fossil output in each month · GW</p>
+<div class="plot"><canvas id="backupChart" role="img" aria-label="Monthly peak fossil output before and after system optimization in gigawatts"></canvas></div>
+</section>
 <section class="box" id="timePanel" hidden>
 <div class="line"><h2 id="timelineTitle"></h2><select id="focusDay" aria-label="Show month, week or day"></select></div>
 <div class="shiftKey"><span>Wind &amp; solar impact</span><span id="chargeKey">↑ BESS charging</span><span id="dischargeKey">↓ BESS discharging</span></div>
@@ -184,6 +190,46 @@ function plotYear(r){
       y:{min:0,title:{display:true,text:'GW',color:'#b8c5d5'},ticks:{color:'#a7bacd'}}}}});
   el('threshold').max=Math.max(1,Math.ceil(Math.max(r.original[0],r.sorted[0])));
   updateThreshold();
+}
+let backupChart;
+function plotBackup(rows,r){
+  const before=Array(12).fill(null),after=Array(12).fill(null);
+  for(const row of rows){
+    const value=r.fossil[row.index-r.start],m=row.month-1;
+    if(!Number.isFinite(value)||!Number.isFinite(row.fossil))continue;
+    before[m]=Math.max(before[m]??0,row.fossil);
+    after[m]=Math.max(after[m]??0,value);
+  }
+  if(backupChart){
+    backupChart.data.datasets[0].data=before;
+    backupChart.data.datasets[1].data=after;
+    backupChart.update('none');
+    return;
+  }
+  const labels='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+  backupChart=new Chart(el('backupChart'),{type:'bar',data:{labels,datasets:[
+    {label:'Before system optimization',data:before,backgroundColor:'#ffab72'},
+    {label:'After system optimization',data:after,backgroundColor:'#51e3ce'}
+  ]},options:{
+    responsive:true,maintainAspectRatio:false,animation:false,
+    datasets:{bar:{borderRadius:3,maxBarThickness:32}},
+    interaction:{mode:'index',axis:'x',intersect:false},
+    plugins:{
+      legend:{onClick:()=>{},labels:{color:'#c6d6e8',boxWidth:13}},
+      tooltip:{callbacks:{
+        label:item=>item.dataset.label+' · '+gw(item.parsed.y)+' GW',
+        footer:items=>{
+          const i=items[0].dataIndex,[a,b]=items[0].chart.data.datasets;
+          const diff=a.data[i]-b.data[i];
+          return Math.abs(diff)<.005?'No change':(diff>0?'Reduction':'Increase')+' · '+gw(Math.abs(diff))+' GW';
+        }
+      }}
+    },
+    scales:{
+      x:{grid:{display:false},ticks:{autoSkip:false,maxRotation:90,color:'#a7bacd'}},
+      y:{beginAtZero:true,title:{display:true,text:'GW',color:'#b8c5d5'},ticks:{color:'#a7bacd'},grid:{color:'#273548'}}
+    }
+  }});
 }
 function renderFossil(rows,r,periodName){
   const original=[],sorted=[];
@@ -356,7 +402,9 @@ function present(r,rows,period,full){
   const periodName=full?'2025':'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[rows[0].month-1]+' 2025';
   status('ENTSO-E · DE-LU · '+periodName);
   el('timePanel').hidden=full;
-  if(!full)drawTimeline(period,periodName);
+  el('backupPanel').hidden=!full;
+  if(full)plotBackup(rows,r);
+  else drawTimeline(period,periodName);
   renderFossil(rows,r,periodName);
 }
 async function loadYear(){
