@@ -206,6 +206,35 @@ function prepareYear(){
   });
 }
 
+const comparison={2025:{},2026:{}};
+let importing=false, lastImport='';
+function prepareComparison(){
+  const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date());
+  if(process.env.NODE_TEST_CONTEXT||importing||lastImport===date)return;
+  importing=true;
+  lastImport=date;
+  const child=execFile('python3',[path.join(__dirname,'zone_gap.py')],
+    {timeout:1500000,maxBuffer:6000000,env:{HOME:process.env.HOME,PATH:process.env.PATH}});
+  let completed=0;
+  require('node:readline').createInterface({input:child.stdout}).on('line',line=>{
+    try{
+      const [year,zone,record]=JSON.parse(line);
+      if(!record.error||!comparison[year][zone])comparison[year][zone]=record;
+      const days=Object.values(record.days||{});
+      const valid=days.reduce((a,d)=>a+d[1],0);
+      if(record.error||record.missing||!valid||zone==='DE-LU'||++completed%10===0)
+        console.log('V4 zones',year,zone,record.error||record.missing||'ok',record.status||valid,days.length);
+    }catch{console.warn('V4 zones invalid record')}
+  });
+  child.on('error',()=>{importing=false});
+  child.on('close',code=>{
+    importing=false;
+    for(const [year,records] of Object.entries(comparison)){
+      console.log('V4 zones ready',year,code,Object.entries(records).filter(([,r])=>Object.keys(r.days||{}).length).map(([z])=>z).join(','));
+    }
+  });
+}
+
 function createPreview(request = fetch) {
   const page = fs.readFileSync(path.join(__dirname, "public/index.html"), "utf8")
     .replace("<title>", "<title>[V4] ")
@@ -229,6 +258,14 @@ function createPreview(request = fetch) {
       }
       if (url.pathname === "/residual") {
         return res.writeHead(200, {"Content-Type":"text/html; charset=utf-8"}).end(lab);
+      }
+      if (url.pathname === "/api/zone-gap"){
+        const year=url.searchParams.get("year");
+        if(!["2025","2026"].includes(year))return res.writeHead(400).end();
+        prepareComparison();
+        return res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
+          year:Number(year),pending:importing,zones:comparison[year]
+        }));
       }
       if (url.pathname === "/api/operating-year") {
         if(operatingYear?.rows && url.searchParams.get("prices")==="1"){
@@ -273,6 +310,7 @@ function createPreview(request = fetch) {
 if (!process.env.NODE_TEST_CONTEXT) {
   createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0", async () => {
     prepareYear();
+    prepareComparison();
     void prices();
     pilot("capacity");
     // One cached lead-in for each of the four pilot weeks.
