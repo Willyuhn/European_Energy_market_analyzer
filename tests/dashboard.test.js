@@ -20,7 +20,12 @@ async function dashboard(){
     appendChild(option){ this.value = option.value; },
     addEventListener(event, fn){ this[event] = fn; }
   };
-  const responses = {'operating-year':{year:2025,start:Date.UTC(2024,11,31,23)/1000,rows:Array(35040).fill([10000,5000,3000,0,500])},years:{years:[2025]}, yearly:{data:rows}, monthly:{data:monthly},
+  const days=scale=>Object.fromEntries(Array.from({length:365},(_,i)=>{
+    const date=new Date(Date.UTC(2025,0,i+1)).toISOString().slice(5,10);
+    const n=date==='03-30'?92:date==='10-26'?100:96;
+    return [date,[scale*n/4,n,n]];
+  }));
+  const responses = {'zone-gap':{year:2025,zones:{AT:{days:days(2)},BE:{days:days(3)},NL:{days:{}}}},years:{years:[2025]}, yearly:{data:rows}, monthly:{data:monthly},
                      daily:{data:[{...monthly[0],day:1}]}};
   const context = {
     document:{getElementById:element, querySelectorAll:()=>[], createElement:()=>({})},
@@ -52,14 +57,14 @@ function verify(charts, expected){
 
 test('initial load and return from a single zone',async()=>{
   const {charts,select,nodes} = await dashboard();
-  assert.equal(nodes.gapValue1.textContent,'1,488');
-  assert.equal(nodes.gapValue3.textContent,'1,486');
-  assert.equal(nodes.gapValue10.textContent,'1,490');
-  assert.match(html,/metric=residual&amp;month=4/);
-  assert.equal(charts.c4,undefined);
+  assert.deepEqual(charts.c4.labels,['Belgium','Austria']);
+  assert.deepEqual(charts.c4.datasets[0].data,[26280,17520]);
+  assert.match(nodes.gapOpen.href,/residual/);
   verify(charts,rows);
   await select('zone','AT');
   assert.equal(charts.c3.labels.length,12);
+  assert.deepEqual(charts.c4.datasets[0].data.slice(0,3),[1488,1344,1486]);
+  assert.equal(charts.c4.datasets[0].data[9],1490);
   assert.equal(charts.c3.datasets[0].data[0],-3);
   assert.equal(nodes.s3.textContent,'€-3.00');
   await select('zone','all');
@@ -70,8 +75,10 @@ test('month ranking and daily drill-down',async()=>{
   const {charts,select} = await dashboard();
   await select('month','1');
   verify(charts,monthly);
+  assert.deepEqual(charts.c4.datasets[0].data,[2232,1488]);
   await select('zone','AT');
   assert.equal(charts.c3.labels.length,31);
+  assert.equal(charts.c4.datasets[0].data[0],48);
   assert.equal(charts.c3.datasets[0].data[0],-3);
 });
 
@@ -88,4 +95,16 @@ test('late response cannot overwrite a newer selection',async()=>{
   await earlier;
   assert.equal(charts.c3.labels.length,12);
   assert.equal(charts.c3.datasets[0].data[0],30);
+});
+
+test('zone ranking omits incomplete months, retains genuine zeros and follows the selected year',async()=>{
+  const {context,select,charts}=await dashboard();
+  const jan=Object.fromEntries(Array.from({length:31},(_,i)=>['01-'+String(i+1).padStart(2,'0'),[0,96,96]]));
+  const zones={AT:{days:jan},BE:{days:{...jan,'01-01':[0,0,96]}}};
+  assert.deepEqual([...context.gapSeries(zones,'all','1',2025).values],[0]);
+  context.fetch=async url=>({ok:true,json:async()=>url.includes('zone-gap')?{year:2026,zones}:{data:[]}});
+  await select('year','2026');
+  await select('month','1');
+  assert.deepEqual(charts.c4.labels,['Austria']);
+  assert.deepEqual(charts.c4.datasets[0].data,[0]);
 });
