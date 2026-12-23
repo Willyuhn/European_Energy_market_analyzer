@@ -37,3 +37,11 @@ class ZoneGap(unittest.TestCase):
             self.assertEqual(len(result['days']),9)
             self.assertEqual(result['days']['01-09'],[48,96,96])
             self.assertEqual(fetch.call_args.args[2],gap.midnight(dt.date(2026,1,7)))
+
+    def test_upstream_timeout_retries_smaller_windows(self):
+        from urllib.error import HTTPError
+        failure=HTTPError('test',599,'timeout',{},None)
+        with patch.object(gap,'download',side_effect=[failure,b'a',b'b']) as fetch, patch.object(gap,'parse',side_effect=[{'load':{0:7}},{'load':{9000000:8}}]):
+            values=gap.fetch_series('DK1','load',0,18000000,'test')
+            self.assertEqual(values,{0:7,9000000:8})
+            self.assertEqual(fetch.call_args_list[1].args[2],fetch.call_args_list[2].args[1])
