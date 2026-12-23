@@ -33,6 +33,8 @@ class Capacity(unittest.TestCase):
         <resolution>P1Y</resolution><Point><position>1</position><quantity>86951.58</quantity></Point>
         </Period></TimeSeries></Document>"""
         self.assertEqual(capacity(xml,2025),{'B16':86951.58})
+        for code in ('B02','B03','B04','B05','B06','B07','B08'):
+            self.assertEqual(capacity(xml.replace('B16',code),2025),{code:86951.58})
         with self.assertRaises(ValueError):
             capacity(xml,2026)
 
@@ -46,3 +48,8 @@ class YearHours(unittest.TestCase):
         self.assertEqual(aggregate(s),[[100,10,12,3,27]])
         s['B04']=[None]
         self.assertIsNone(aggregate(s)[0][-1])
+
+    def test_demonstrated_by_fuel(self):
+        from operating_year import demonstrated
+        self.assertEqual(demonstrated({'B02':[0,2,None],'B04':[None,8,7],'B05':[None],'B16':[20]}),
+                         {'B02':2,'B04':8,'B05':None})
