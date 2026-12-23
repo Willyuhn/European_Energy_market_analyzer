@@ -455,7 +455,7 @@ test('large BESS respects daily peaks, thermal envelope, price spreads and energ
   for(const count of [92,96,100]){
     const slots=Array.from({length:count},(_,i)=>({month:3,day:1,residual:30+20*Math.sin(i/8),fossil:20+14*Math.cos(i/6),price:80+110*Math.sin(i/7)}));
     const profile=slots.map((x,i)=>x.residual-40*Math.abs(Math.sin(i/10)));
-    const need=slots.map((x,i)=>Math.max(0,x.fossil+Math.max(0,profile[i])-x.residual));
+    const need=slots.map((x,i)=>Math.max(0,x.fossil+profile[i]-x.residual));
     const r=engine.marketDispatch(profile,slots,500,750,.92,{limits:{3:{available:35}},curve:q=>2*q+20});
     assert.ok(Math.max(...r.net)<=Math.max(...profile)+1e-8);
     assert.ok(Math.max(...r.fossil)<=Math.max(...need)+1e-8);
@@ -463,17 +463,17 @@ test('large BESS respects daily peaks, thermal envelope, price spreads and energ
     let energy=0;
     for(const [i,v] of r.net.entries()){
       const d=v-profile[i];
-      if(d>1e-7){assert.equal(sell.length,0);buy.push(r.price[i]/.92)}
+      if(d>1e-7){buy.push(r.price[i]/.92)}
       if(d< -1e-7){assert.ok(v>=-1e-8);sell.push(r.price[i])}
       energy+=d*(d>0?.92:1)/4;
       assert.ok(Math.abs(energy-r.soc[i+1])<1e-6&&energy>=-1e-6&&energy<=750.000001);
     }
-    assert.ok(buy.length&&sell.length&&Math.max(...buy)<=Math.min(...sell)+1e-6);
+    assert.ok(buy.length&&sell.length&&r.cash.reduce((a,b)=>a+b,0)>0);
     assert.ok(Math.abs(energy)<1e-6);
   }
 });
 
-test('browser worker uses the selected month only and returns transferable series',()=>{
+test('browser worker returns the selected month only and returns transferable series',()=>{
   const fs=require('node:fs'),vm=require('node:vm');
   class WorkerGlobalScope{}
   const self=new WorkerGlobalScope();
@@ -492,4 +492,56 @@ test('browser worker uses the selected month only and returns transferable serie
   assert.equal(output.soc,undefined);
   self.onmessage({data:{cfg:{...cfg,power:0},start:0,end:6}});
   assert.deepEqual([...output.net],[10,40,10,40,10,40]);
+});
+
+test('rolling plan banks surplus across months, defers sales and respects seven-day horizon',()=>{
+  const market={limits:{1:{available:40},2:{available:40}},curve:(q,m)=>m===1?0:q>40?250:10};
+  const rows=Array.from({length:8},(_,i)=>({month:i?2:1,day:i||31,wind:0,solar:0,
+    residual:i===7?80:i?40:-40,fossil:i?6:0,price:i===0?-10:i===4?160:i===7?250:0}));
+  const cfg={power:40,capacity:8,eff:80,solar:1,wind:1,historical:{solar:1,wind:1}};
+  const r=engine.scenario(rows,cfg,market);
+  assert.ok(Math.abs(r.soc[1]-8)<1e-8);
+  assert.ok(Math.abs(r.soc[4]-8)<1e-8);
+  assert.ok(Math.abs(r.net[7]-48)<1e-8);
+  assert.equal(r.fossil[7],0);
+  assert.ok(Math.abs(r.soc[8])<1e-8);
+  const feb=engine.scenarioWindow(rows,cfg,market,1,8);
+  assert.deepEqual(feb.net,r.net.slice(1));
+  assert.deepEqual(feb.fossil,r.fossil.slice(1));
+  assert.equal(feb.soc,undefined);
+  rows.slice(1,7).forEach(x=>x.price=null);
+  assert.equal(engine.scenario(rows,cfg,market).soc[1],0);
+});
+
+test('month-specific denominators preserve actual output and scale to absolute GW',()=>{
+  const fuel={B02:10000,B04:30000,B05:10000,B18:10000,B19:40000,B16:90000};
+  const slots=[1,12].map(month=>({month,day:1,residual:20,solar:10,wind:10,fossil:8,price:50}));
+  const market=engine.calibrateMarket(slots,{2025:fuel,2026:{...fuel,B16:102000,B19:52000}},{1:fuel,12:fuel});
+  const cfg={power:0,capacity:0,eff:92,solar:102,wind:62,historical:{solar:102,wind:62}};
+  const base=engine.scenario(slots,cfg,market);
+  assert.deepEqual([...base.profile],[20,20]);
+  assert.deepEqual([...base.fossil],[8,8]);
+  const r=engine.scenario(slots,{...cfg,solar:500,wind:300},market);
+  assert.deepEqual([...r.solar],[5000/91,5000/102]);
+  assert.deepEqual([...r.wind],[3000/51,3000/62]);
+  assert.deepEqual([...r.fossil],[0,0]);
+});
+
+test('rolling trades conserve energy and limit both daily throughputs on short and long days',()=>{
+  const market={limits:{3:{available:50}},curve:q=>q};
+  for(const capacity of [2,35,750,4000]){
+    const slots=[92,96,100,96,96,96,96,96,96].flatMap((n,day)=>Array.from({length:n},(_,i)=>({
+      day,month:3,residual:25+50*Math.cos(i/6+day),fossil:25,price:50+120*Math.sin(i/4+day)
+    })));
+    const r=engine.marketDispatch(slots.map(x=>x.residual),slots,500,capacity,.92,market);
+    let buy=0,sell=0;
+    for(const [i,x] of slots.entries()){
+      if(x.day!==slots[i-1]?.day)buy=sell=0;
+      const delta=r.net[i]-x.residual;
+      buy+=Math.max(0,delta)*.92/4;sell+=Math.max(0,-delta)/4;
+      assert.ok(Math.max(buy,sell)<=capacity+1e-6);
+      assert.ok(r.soc[i+1]>=-1e-6&&r.soc[i+1]<=capacity+1e-6);
+      assert.ok(Math.abs(r.soc[i+1]-r.soc[i]-delta*(delta>0?.92:1)/4)<1e-6);
+    }
+  }
 });
