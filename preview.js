@@ -94,6 +94,60 @@ async function reportHours(year){
   }
 }
 
+// Fixed read-only price snapshot. No SQL input from the client, ETL or scheduler.
+function priceGrid(rows){
+  const start=Date.UTC(2024,11,31,23);
+  const values=Array(35040).fill(null),width=new Uint8Array(35040);
+  for(const {dt,price,res} of rows){
+    if(price==null||String(price).trim()===''||!Number.isFinite(Number(price)))continue;
+    const steps=({PT60M:4,PT1H:4,PT30M:2,PT15M:1})[String(res).trim().toUpperCase()];
+    const slot=(Date.parse(dt.replace(' ','T')+'Z')-start)/900000;
+    if(!steps||!Number.isInteger(slot)||slot<0||slot>=values.length)continue;
+    for(let i=slot;i<Math.min(slot+steps,values.length);i++){
+      if(width[i]&&width[i]<steps)continue;
+      if(width[i]===steps&&values[i]!==Number(price)){values[i]=null;continue}
+      values[i]=Number(price);width[i]=steps;
+    }
+  }
+  return {start:start/1000,values};
+}
+async function priceSnapshot(){
+  const roots=[require('node:os').userInfo().homedir,process.env.HOME];
+  for(let dir=__dirname;dir!==path.dirname(dir);dir=path.dirname(dir))roots.push(dir);
+  const file=roots.filter(Boolean).map(d=>path.join(d,'enerlyzer-etl','.env')).find(f=>fs.existsSync(f));
+  if(!file)throw Error('configuration');
+  const db={};
+  for(const line of fs.readFileSync(file,'utf8').split(/\r?\n/)){
+    const match=line.match(/^\s*(?:export\s+)?DB_(HOST|PORT|USER|PASSWORD|NAME)\s*=\s*(.*?)\s*$/);
+    if(match)db[match[1]]=match[2].replace(/^(['"])(.*)\1$/,'$2');
+  }
+  if(!db.HOST||!db.USER||!db.PASSWORD)throw Error('configuration');
+  const conn=await require('mysql2/promise').createConnection({
+    host:db.HOST,user:db.USER,password:db.PASSWORD,port:Number(db.PORT||3306),
+    database:db.NAME||'energy_market',dateStrings:true,timezone:'Z',connectTimeout:10000
+  });
+  try{
+    const [rows]=await conn.query({timeout:30000,sql:
+      "SELECT `DateTime(UTC)` AS dt, `Price[Currency/MWh]` AS price, ResolutionCode AS res "+
+      "FROM energy_prices WHERE AreaDisplayName='DE-LU' AND `Sequence`='1' "+
+      "AND `DateTime(UTC)` >= '2024-12-31 23:00:00' AND `DateTime(UTC)` < '2025-12-31 23:00:00' ORDER BY `DateTime(UTC)`"});
+    const grid=priceGrid(rows);
+    const count=grid.values.filter(Number.isFinite).length;
+    console.log('V4 price coverage',count,'slots from',rows.length,'price rows', [...new Set(rows.map(r=>r.res))].filter(x=>/^PT\d+[MH]$/.test(x)).join(','));
+    if(!count)throw Error('no prices');
+    return grid;
+  }finally{await conn.end()}
+}
+let snapshot;
+function prices(){
+  if(!snapshot)snapshot=priceSnapshot().catch(err=>{
+    console.warn('V4 prices unavailable',/^\w+$/.test(err.code||'')?err.code:'empty or configuration');
+    setTimeout(()=>{snapshot=null},300000).unref();
+    return null;
+  });
+  return snapshot;
+}
+
 let operatingYear;
 function prepareYear(){
   if(operatingYear)return;
@@ -139,6 +193,12 @@ function createPreview(request = fetch) {
         return res.writeHead(200, {"Content-Type":"text/html; charset=utf-8"}).end(lab);
       }
       if (url.pathname === "/api/operating-year") {
+        if(operatingYear?.rows && url.searchParams.get("prices")==="1"){
+          const grid=await prices();
+          return res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
+            ...operatingYear,prices:grid?.start===operatingYear.start?grid.values:null
+          }));
+        }
         const year=operatingYear||{pending:true};
         return res.writeHead(year.pending?202:year.error?503:200, {"Content-Type":"application/json"}).end(JSON.stringify(year));
       }
@@ -175,6 +235,7 @@ function createPreview(request = fetch) {
 if (!process.env.NODE_TEST_CONTEXT) {
   createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0", async () => {
     prepareYear();
+    void prices();
     pilot("capacity");
     // One cached lead-in for each of the four pilot weeks.
     for (const week of weeks) {
@@ -186,3 +247,4 @@ if (!process.env.NODE_TEST_CONTEXT) {
   });
 }
 module.exports = createPreview;
+module.exports.priceGrid=priceGrid;
