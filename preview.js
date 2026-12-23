@@ -207,33 +207,32 @@ function prepareYear(){
 }
 
 const comparison={2025:{},2026:{}};
-let importing=false, lastImport='';
+let reading=null,refreshAt=0;
 function prepareComparison(){
-  const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date());
-  if(process.env.NODE_TEST_CONTEXT||importing||lastImport===date)return;
-  importing=true;
-  lastImport=date;
-  const child=execFile('python3',[path.join(__dirname,'zone_gap.py')],
-    {timeout:2700000,maxBuffer:6000000,env:{HOME:process.env.HOME,PATH:process.env.PATH}});
-  let completed=0;
-  require('node:readline').createInterface({input:child.stdout}).on('line',line=>{
-    try{
-      const [year,zone,record]=JSON.parse(line);
-      if(!record.error||!comparison[year][zone])comparison[year][zone]=record;
-      const days=Object.values(record.days||{});
-      const valid=days.reduce((a,d)=>a+d[1],0);
-      const expected=days.reduce((a,d)=>a+d[2],0);
-      if(record.error||record.missing||!valid||valid<.99*expected||zone==='DE-LU'||++completed%10===0)
-        console.log('V4 zones',year,zone,record.error||record.missing||'ok',record.status||valid,expected);
-    }catch{console.warn('V4 zones invalid record')}
+  if(process.env.NODE_TEST_CONTEXT||Date.now()<refreshAt)return;
+  if(reading)return reading;
+  reading=new Promise(resolve=>{
+    execFile('python3',[path.join(__dirname,'zone_gap.py'),'--snapshot'],
+      {timeout:15000,maxBuffer:6000000,env:{HOME:process.env.HOME,PATH:process.env.PATH}},
+      (error,out)=>{
+        try{
+          if(error)throw error;
+          const fresh={2025:{},2026:{}};
+          for(const line of out.trim().split('\n').filter(Boolean)){
+            const [year,zone,record]=JSON.parse(line);
+            fresh[year][zone]=record;
+          }
+          Object.assign(comparison,fresh);
+          refreshAt=Date.now()+60000;
+        }catch{
+          refreshAt=Date.now()+10000;
+          console.warn('V4 zone snapshot unavailable');
+        }
+        reading=null;
+        resolve();
+      });
   });
-  child.on('error',()=>{importing=false});
-  child.on('close',code=>{
-    importing=false;
-    for(const [year,records] of Object.entries(comparison)){
-      console.log('V4 zones ready',year,code,Object.entries(records).filter(([,r])=>Object.keys(r.days||{}).length).map(([z])=>z).join(','));
-    }
-  });
+  return reading;
 }
 
 function createPreview(request = fetch) {
@@ -263,9 +262,9 @@ function createPreview(request = fetch) {
       if (url.pathname === "/api/zone-gap"){
         const year=url.searchParams.get("year");
         if(!["2025","2026"].includes(year))return res.writeHead(400).end();
-        prepareComparison();
+        await prepareComparison();
         return res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
-          year:Number(year),pending:importing,zones:comparison[year]
+          year:Number(year),pending:false,zones:comparison[year]
         }));
       }
       if (url.pathname === "/api/operating-year") {
