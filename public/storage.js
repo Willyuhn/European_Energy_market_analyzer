@@ -163,3 +163,85 @@ function yearStats(rows,cfg){
     covered:valid.length/4, equivalent:peak>1e-8?result.left/peak:0,top:hours(Math.max(0,peak-5))};
 }
 if(typeof module!=="undefined")Object.assign(module.exports,{yearRows,yearStats});
+
+// Daily economic load levelling. Assume marginal energy cost proportional
+// to residual load, with negative prices in surplus. No discharge into
+// surplus. Minimise the integral of this price curve (net load squared / 2).
+// Energy is measured at discharge. Daily delivery <= usable capacity, so
+// once initial/final inventory is zero, the upper bound follows automatically.
+function levelDispatch(profile,slots,power,capacity,eff){
+  const n=profile.length;
+  const net=Float64Array.from(profile),soc=new Float64Array(n+1);
+  const x=new Float64Array(n);
+  function block(a,b,toll){
+    // Solve the energy balance for a common marginal value of inventory.
+    let lo=Infinity,hi=-Infinity;
+    for(let i=a;i<b;i++){
+      lo=Math.min(lo,profile[i]/eff);
+      hi=Math.max(hi,profile[i]-toll);
+    }
+    if(hi<=lo||b===a+1){x.fill(0,a,b);return 0}
+    for(let k=0;k<34;k++){
+      const v=(lo+hi)/2, floor=v*eff, ceiling=Math.max(0,v+toll);
+      let balance=0;
+      for(let i=a;i<b;i++){
+        const r=profile[i];
+        if(r<floor)balance+=eff*Math.min(power,floor-r);
+        else if(r>ceiling)balance-=Math.min(power,r-ceiling);
+      }
+      if(balance>0)hi=v;else lo=v;
+    }
+    const floor=hi*eff,ceiling=Math.max(0,hi+toll);
+    let balance=0,min=0,split=a,delivery=0;
+    for(let i=a;i<b;i++){
+      const r=profile[i];
+      x[i]=r<floor?eff*Math.min(power,floor-r):r>ceiling?-Math.min(power,r-ceiling):0;
+      balance+=x[i];
+      if(x[i]<0)delivery-=x[i];
+      if(balance<min){min=balance;split=i+1}
+    }
+    // A negative prefix would borrow future charge. At the deepest
+    // shortfall the optimal inventory must be zero, so solve both sides.
+    if(min< -1e-7&&split<b)return block(a,split,toll)+block(split,b,toll);
+    return delivery/4;
+  }
+  if(power>0&&capacity>0){
+    for(let a=0,b;a<n;a=b){
+      b=a+1;
+      while(b<n&&slots[b].day===slots[a].day&&slots[b].month===slots[a].month)b++;
+      if(block(a,b,0)>capacity){
+        // Shadow cost of the one-cycle limit.
+        let lo=0,hi=0;
+        for(let i=a;i<b;i++)hi=Math.max(hi,Math.abs(profile[i])*(1+1/eff));
+        for(let k=0;k<29;k++){
+          const mid=(lo+hi)/2;
+          if(block(a,b,mid)>capacity)lo=mid;else hi=mid;
+        }
+        block(a,b,hi);
+      }
+      let needed=0;
+      for(let i=b-1;i>=a;i--){
+        // Remove bisection roundoff in the last charging intervals.
+        if(x[i]<0)needed-=x[i];
+        else {x[i]=Math.min(needed,x[i]);needed-=x[i]}
+      }
+      for(let i=a;i<b;i++){
+        const move=Math.max(-4*soc[i],Math.min(x[i],4*(capacity-soc[i])));
+        net[i]+=move>0?move/eff:move;
+        soc[i+1]=soc[i]+move/4;
+      }
+    }
+  }
+  const before=Math.max(0,...profile),peak=Math.max(0,...net);
+  return {net,soc,before,peak,reduction:before-peak};
+}
+
+// Hold non-fossil supply and exchanges fixed. Positive net additions
+// first cover recorded renewable deficits, capped at observed fossil GW.
+// Grid charging beyond renewable surplus counts as fossil demand.
+function fossilEstimate(row,net){
+  if(row.gap==null||!Number.isFinite(row.fossil))return null;
+  const newGap=row.gap+net-row.residual;
+  return Math.max(0,row.fossil+Math.max(0,newGap)-Math.max(0,row.gap));
+}
+if(typeof module!=="undefined")Object.assign(module.exports,{levelDispatch,fossilEstimate});
