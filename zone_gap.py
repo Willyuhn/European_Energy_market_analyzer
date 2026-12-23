@@ -1,4 +1,4 @@
-"""Read-only V4 comparison. Store only public data under the private preview cache."""
+"""V4 zone comparison with a scheduled MySQL publisher."""
 import datetime as dt
 import fcntl
 import json
@@ -193,6 +193,16 @@ def tasks(folder,today,now,history):
     return sorted(due)
 
 
+def publish_mysql(folder):
+    import subprocess
+    from pathlib import Path
+    script=Path(__file__).resolve().with_name('publish_gap.py')
+    interpreter=folder.parent.parent/'enerlyzer-etl'/'venv'/'bin'/'python'
+    if script.exists() and interpreter.exists():
+        return subprocess.run([str(interpreter),str(script)],timeout=80,stderr=subprocess.DEVNULL).returncode==0
+    return False
+
+
 def batch(folder):
     global deadline, remaining
     with (folder/'lock').open('a') as lock:
@@ -201,6 +211,12 @@ def batch(folder):
         except BlockingIOError:
             print('V4 comparison already running')
             return
+        marker=folder/'mysql-sync-v1'
+        def sync():
+            if publish_mysql(folder):
+                marker.touch()
+        if not marker.exists() or any(p.stat().st_mtime>marker.stat().st_mtime for p in folder.glob('*-20??.json')):
+            sync()
         state=folder/'queue.json'
         history=json.loads(state.read_text()) if state.exists() else {}
         today=dt.datetime.now(BERLIN).date()
@@ -226,6 +242,8 @@ def batch(folder):
             except Exception as exc:
                 print(tag,type(exc).__name__,getattr(exc,'code',0))
             save(state,history)
+        if marker.exists() and any(p.stat().st_mtime>marker.stat().st_mtime for p in folder.glob('*-20??.json')):
+            sync()
         print('V4 comparison',len(jobs),'queued at start,',24-remaining,'attempts')
 
 
