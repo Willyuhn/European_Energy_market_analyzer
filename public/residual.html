@@ -20,7 +20,7 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 @media(max-width:850px){.layout{grid-template-columns:1fr}#metrics,.controls{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:12px}.box,article{padding:12px}}
 @media(max-width:520px){.controls{grid-template-columns:1fr}select{max-width:100%}#metrics{gap:6px}article strong{font-size:18px}}
 .balance{margin-top:14px;background:#0d1520;padding:12px;border-radius:10px;border-left:3px solid #51e3ce}
-#impact{font-variant-numeric:tabular-nums;font-weight:650}#source{margin-top:8px}#limit{min-height:20px}
+#impact{font-variant-numeric:tabular-nums;font-weight:650}#limit{min-height:20px}
 .controls label{min-width:0}input[type=range]{margin:5px 0;min-height:26px;touch-action:pan-y}
 #metrics{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;border-left:4px solid #51e3ce}
 #effects{display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px;margin:14px 0}
@@ -40,6 +40,7 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 #yearStatus,#lastFive{margin:12px 0}#thresholdHours{color:#51e3ce}
 [hidden]{display:none!important}
 #peakView{min-width:0}#timePanel,#backupPanel{margin-bottom:14px}
+#backupChart{cursor:pointer}
 #backupPanel .plot{height:clamp(265px,33vh,360px)}
 #timePanel .plot{height:clamp(280px,38vh,420px)}
 #timePanel select{font-size:14px;padding:7px}
@@ -55,7 +56,7 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 .shiftKey span:nth-child(3){color:#73eed2;--shade:#34d399a8}
 </style></head>
 <body><nav><a href="/#dashboard"><b>enerlyzer</b></a><a href="/#dashboard">← Solar dashboard</a></nav>
-<main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; BESS</h1><p class="note">Day-ahead prices · Dynamic merit order · Up to one cycle per day</p></div>
+<main><header><div><div class="tag">DE-LU &nbsp; / &nbsp; V4 PILOT</div><h1>Residual load &amp; BESS</h1></div>
 <div class="line"><label>Data year <select id="year"><option>2025</option></select></label>
 <label>Month <select id="month"><option value="all">Full year</option><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select></label></div></header>
 <p id="status" role="status">Loading ENTSO-E…</p>
@@ -71,12 +72,10 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <section><h2>Fossil remaining</h2><strong id="remaining"></strong></section>
 </div>
 <div class="layout"><aside class="box" id="inputs"><div class="line"><h2>Battery fleet</h2><button id="reset">Reset</button></div>
-<p class="note" id="source"></p><div class="controls" id="battery"></div>
+<div class="controls" id="battery"></div>
 <p class="note">Some batteries lack sufficient charge. Others are committed to power purchase agreements, tolling agreements, intraday trading or balancing markets.</p>
 <p id="online" class="note"></p>
 <p id="availablePower" style="color:#51e3ce;margin:5px 0 12px"></p>
-<div class="line"><a id="hoursLink" href="#yearPanel">Fossil hours ↓</a></div>
-<p class="note" id="duration"></p>
 <hr>
 <div id="expansion"><h2>Renewable fleet</h2>
 <div class="controls" id="renewables"></div>
@@ -85,7 +84,6 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <div id="peakView">
 <section class="box" id="backupPanel" hidden>
 <div class="line"><h2>Backup capacity requirement by month</h2><span class="tag">2025</span></div>
-<p class="note">Highest fossil output in each month · GW</p>
 <div class="plot"><canvas id="backupChart" role="img" aria-label="Monthly peak fossil output before and after system optimization in gigawatts"></canvas></div>
 </section>
 <section class="box" id="timePanel" hidden>
@@ -138,7 +136,7 @@ const options=[
  ['solar','Total solar','GW',0,500,0,0.01],['wind','Total wind','GW',0,500,0,0.01]];
 for(const [id,title,unit,min,max,value,step] of options){
   el(['solar','wind'].includes(id)?'renewables':'battery').insertAdjacentHTML('beforeend',
-    '<label><span class="line">'+title+'<output id="'+id+'Val"></output></span><input id="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'">'+(['solar','wind','power','capacity'].includes(id)?'<small id="'+id+'Total"></small>':'')+'</label>' );
+    '<label><span class="line">'+title+'<output id="'+id+'Val"></output></span><input id="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'">'+(['solar','wind','capacity'].includes(id)?'<small id="'+id+'Total"></small>':'')+'</label>' );
   el(id).oninput=()=>{el(id+'Val').value=el(id).value+' '+unit;queueRender()};
   el(id).onchange=render;
 }
@@ -149,7 +147,6 @@ function setFleet(){
   baseline={solar:value('solar'),wind:value('wind'),power:value('storage'),estimated:m!==12};
   baseline.capacity=+gw(2*baseline.power);
   for(const key of ['solar','wind','power','capacity'])el(key).value=String(baseline[key]);
-  el('source').textContent=m===12?'ENTSO-E · 1 Jan 2026':'Estimated · '+new Date(Date.UTC(2025,m,0)).toLocaleDateString('en-GB',{timeZone:'UTC'})+' · interpolated';
 }
 el('reset').onclick=()=>{
   el('threshold').value='10';
@@ -192,6 +189,18 @@ function plotYear(r){
   updateThreshold();
 }
 let backupChart;
+function openBackupMonth(index){
+  if(el('month').value!=='all'||!Number.isInteger(index)||index<0||index>=12)return;
+  // Keep the annual battery and any fixed generation targets. Untouched
+  // renewables follow the measured fleet in the selected month.
+  const keep={power:el('power').value,capacity:el('capacity').value};
+  for(const key of ['solar','wind'])if(+el(key).value!==baseline[key])keep[key]=el(key).value;
+  el('month').value=String(index+1);
+  setFleet();
+  for(const [key,value] of Object.entries(keep))el(key).value=value;
+  render();
+}
+
 function plotBackup(rows,r){
   const before=Array(12).fill(null),after=Array(12).fill(null);
   for(const row of rows){
@@ -207,11 +216,19 @@ function plotBackup(rows,r){
     return;
   }
   const labels='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
-  backupChart=new Chart(el('backupChart'),{type:'bar',data:{labels,datasets:[
+  backupChart=new Chart(el('backupChart'),{type:'bar',plugins:[{
+    id:'monthLabels',
+    afterEvent(chart,{event}){
+      const x=chart.scales.x;
+      if(event.x<x.left||event.x>x.right||event.y<=x.top||event.y>x.bottom)return;
+      if(event.type==='click')openBackupMonth(x.getValueForPixel(event.x));
+    }
+  }],data:{labels,datasets:[
     {label:'Before system optimization',data:before,backgroundColor:'#ffab72'},
     {label:'After system optimization',data:after,backgroundColor:'#51e3ce'}
   ]},options:{
     responsive:true,maintainAspectRatio:false,animation:false,
+    onClick:(_,items)=>openBackupMonth(items[0]?.index),
     datasets:{bar:{borderRadius:3,maxBarThickness:32}},
     interaction:{mode:'index',axis:'x',intersect:false},
     plugins:{
@@ -425,7 +442,6 @@ async function loadYear(){
     if(!startFleet||!endFleet)return status('ENTSO-E installed capacity unavailable. Please reload later.',true);
     if(startFleet.storage==null||endFleet.storage==null){
       startFleet.storage=endFleet.storage=0;
-      el('power').dataset.missing='true';
     }
     setFleet();
     if(link.get('battery')==='500x750'){el('power').value='500';el('capacity').value='750'}
@@ -479,14 +495,12 @@ function render(){
   }
 
   cfg.historical=baseline;
-  for(const key of ['solar','wind','power','capacity']){
-    const unit=key==='capacity'?' GWh':' GW';
+  for(const key of ['solar','wind']){
     const delta=+el(key).value-baseline[key];
-    const label=key==='capacity'?'2 h assumption ':key==='power'?(baseline.estimated?'Est. B25 ':'B25 storage '):baseline.estimated?'Estimated ':'Installed ';
-    el(key+'Total').textContent=(key==='power'||key==='capacity')&&el('power').dataset?.missing?'Scenario only · B25 unavailable':label+gw(baseline[key])+unit+
-      (Math.abs(delta)<.005?'':' · '+(delta>0?'+':'')+gw(delta)+unit);
+    el(key+'Total').textContent=(baseline.estimated?'Estimated ':'Installed ')+gw(baseline[key])+' GW'+
+      (Math.abs(delta)<.005?'':' · '+(delta>0?'+':'')+gw(delta)+' GW');
   }
-  el('duration').textContent=cfg.installed?fmt(+el('capacity').value/cfg.installed)+' h at rated power':'No discharge power';
+  el('capacityTotal').textContent=cfg.installed?h(+el('capacity').value/cfg.installed):'—';
   renderPeak(cfg,rows,period,full);
 }
 const link=new URLSearchParams(location.search);
