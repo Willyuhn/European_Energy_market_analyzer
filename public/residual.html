@@ -33,8 +33,6 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 @media(max-width:520px){#effects{gap:7px}#effects section{padding:10px}#effects h2{font-size:13px}#effects strong{font-size:clamp(14px,4vw,19px)}.comparison{font-size:12px}}
 
 #status{font-size:13px;color:#a7bacd}
-#peakFlow{display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between}
-#peakFlow b{display:block;color:#eef3fb;font-size:15px;font-variant-numeric:tabular-nums}
 
 .annualNumbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:14px;margin:16px 0}
 .annualNumbers div{background:#0d1520;border-radius:10px;padding:14px;color:#b9c9dc;font-size:13px}
@@ -104,8 +102,6 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <input id="threshold" type="range" min="0" max="60" step="0.5" value="10">
 <p id="lastFive"></p>
 </div>
-<hr>
-<p class="note" id="peakFlow"></p>
 </section>
 </div></div>
 <details id="peakNotes" class="box"><summary>Data &amp; method</summary>
@@ -349,11 +345,11 @@ function renderPeak(cfg,rows,period,full){
   const job={start,end,cfg,done:r=>{
     if(key!==peakKey)return;
     peakResult=r;r.start=start;
-    present(r,cfg,rows,period,full);
+    present(r,rows,period,full);
   }};
   if(active)queued=job;else startJob(job);
 }
-function present(r,cfg,rows,period,full){
+function present(r,rows,period,full){
   const deficit=Math.max(...r.shortfall);
   el('shortage').hidden=deficit<.005;
   if(deficit>=.005)el('shortage').textContent='Supply shortfall up to '+gw(deficit)+' GW with fixed net imports. Fossil output is capacity-limited.';
@@ -362,17 +358,6 @@ function present(r,cfg,rows,period,full){
   el('timePanel').hidden=full;
   if(!full)drawTimeline(period,periodName);
   renderFossil(rows,r,periodName);
-  let charged=0,delivered=0,cost=0,revenue=0;
-  for(const x of rows){
-    const change=(r.net[x.index-r.start]-r.profile[x.index-r.start])/4;
-    if(change>0)cost-=r.cash[x.index-r.start];else revenue+=r.cash[x.index-r.start];
-    charged+=Math.max(0,change);
-    delivered+=Math.max(0,-change);
-  }
-  el('peakFlow').innerHTML=[['Charged',fmt(charged)],['Delivered',fmt(delivered)],
-    ['Losses',fmt(charged*(1-cfg.eff/100))],
-    ['Avg. buy',charged>0?gw(cost/(1000*charged)):'—'],['Avg. sell',delivered>0?gw(revenue/(1000*delivered)):'—']]
-    .map(([label,v],i)=>'<span>'+label+'<b>'+v+(i<3?' GWh':' €/MWh')+'</b></span>').join('');
 }
 async function loadYear(){
   try{
