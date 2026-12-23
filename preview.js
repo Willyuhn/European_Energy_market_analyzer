@@ -91,10 +91,34 @@ async function validateMarket(year){
   }).filter(x=>!x.missing);
   const model=calibrateMarket(slots,annual,year.demonstratedMW);
   console.log('V4 merit validation',JSON.stringify(model.validation),'GW',Object.values(model.limits).map(x=>x.available.toFixed(2)).join(','));
+  const {scenario}=require('./public/storage.js');
+  const begin=Date.now();
+  const r=scenario(slots,{solar:430.08,wind:353.81,historical:model.monthly[11],
+    power:364.41,capacity:3834.75,eff:92},model);
+  let charge=0,delivery=0,early=0,late=0,peak=0,actualPeak=0,remaining=0,actual=0,violations=0;
+  let input=0,output=0;
+  slots.forEach((x,i)=>{
+    const q=(r.net[i]-r.profile[i])/4;
+    if(x.day!==slots[i-1]?.day)input=output=0;
+    input+=Math.max(0,q)*.92;output+=Math.max(0,-q);
+    if(!(r.soc[i+1]>=-1e-6&&Math.max(input,output,r.soc[i+1])<=3834.750001&&
+      Math.abs(q)*4<=364.410001&&r.shortfall[i]<1e-6&&Number.isFinite(r.fossil[i])))violations++;
+    if(x.month!==11)return;
+    peak=Math.max(peak,r.fossil[i]);actualPeak=Math.max(actualPeak,x.fossil);
+    actual+=x.fossil/4;remaining+=r.fossil[i]/4;
+    if(x.day<22||x.day>28)return;
+    charge+=Math.max(0,q);delivery+=Math.max(0,-q);
+    if(x.day<=24)early+=Math.max(0,q);
+    if(x.day===25||x.day===26)late+=Math.max(0,-q);
+  });
+  console.log('V4 rolling',JSON.stringify({ms:Date.now()-begin,slots:slots.length,charge,delivery,
+    early,late,peak,actualPeak,remaining,actual,violations}));
+  const all=marketDispatch(slots.map(x=>x.residual),slots,500,750,.92,model);
   for(const month of [6,11,0]){
     const rows=slots.filter(x=>!month||x.month===month);
     const profile=rows.map(x=>x.residual);
-    const result=marketDispatch(profile,rows,500,750,.92,model);
+    const start=slots.indexOf(rows[0]);
+    const result=Object.fromEntries(Object.entries(all).map(([k,v])=>[k,v.slice(start,start+rows.length+1)]));
     let before=0,after=0,charge=0,fossilCharge=0,maxCharge=0,violations=0;
     rows.forEach((x,i)=>{
       const flow=result.net[i]-profile[i],value=result.fossil[i];
