@@ -165,7 +165,7 @@
           </div>
           <div class="control">
             <label>Year</label>
-            <select id="year"></select>
+            <select id="year"><option value="2026" selected>2026</option><option value="2025">2025</option></select>
           </div>
           <div class="control">
             <label>Time period</label>
@@ -464,12 +464,9 @@
       async function loadYears(){
         const { years } = await fetchJson("/api/summary/years");
         const yearSel = $("year");
-        yearSel.innerHTML = "";
-        const current = new Date().getFullYear();
-        [...new Set([...(years||[current]).map(Number),2025,2026])].sort((a,b)=>b-a).forEach(y=>{
+        [...new Set((years||[]).map(Number))].filter(y=>y!==2025&&y!==2026).sort((a,b)=>b-a).forEach(y=>{
           const opt = document.createElement("option");
           opt.value = y; opt.textContent = y;
-          if(Number(y)===current) opt.selected = true;
           yearSel.appendChild(opt);
         });
       }
@@ -552,8 +549,8 @@
 
         try{
           const [yearly, monthly] = await Promise.all([
-            fetchJson(`/api/summary/yearly?year=${encodeURIComponent(year)}`),
-            fetchJson(`/api/summary/monthly?year=${encodeURIComponent(year)}`)
+            month!=="all"?{}:fetchJson(`/api/summary/yearly?year=${encodeURIComponent(year)}`),
+            zone==="all"&&month==="all"?{}:fetchJson(`/api/summary/monthly?year=${encodeURIComponent(year)}`)
           ]);
 
           if(requestId !== updateId) return;
@@ -621,37 +618,6 @@
         }
       }
 
-      // The annual comparison uses the same completed Berlin days in each zone.
-      // Missing intervals are never imputed. Exclude periods below 99% coverage.
-      function gapSeries(zones,zone,month,year){
-        const today=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Berlin"}).format(new Date());
-        const cutoff=Math.min(Date.parse(today),Date.UTC(+year+1,0,1));
-        const first=Date.UTC(+year,0,1), dates=[];
-        for(let t=first;t<cutoff;t+=86400000){
-          const key=new Date(t).toISOString().slice(5,10);
-          if(month==="all"||+key.slice(0,2)===+month)dates.push(key);
-        }
-        function amount(code,keys){
-          const days=zones[code]?.days;
-          if(!days||!keys.length)return null;
-          let total=0,count=0,expected=0;
-          for(const key of keys){
-            const row=days[key];
-            if(!row)return null;
-            total+=row[0];count+=row[1];expected+=row[2];
-          }
-          return expected&&count>=.99*expected?Math.round(total*10)/10:null;
-        }
-        if(zone==="all"){
-          const ranked=Object.keys(zones).map(code=>({code,value:amount(code,dates)}))
-            .filter(r=>r.value!==null).sort((a,b)=>b.value-a.value);
-          return {labels:ranked.map(r=>zoneName(r.code)),values:ranked.map(r=>r.value),codes:ranked.map(r=>r.code),last:dates.at(-1)};
-        }
-        const monthly=month==="all";
-        const labels=monthly?MONTHS:Array.from({length:new Date(+year,+month,0).getDate()},(_,i)=>String(i+1));
-        return {labels,values:labels.map((_,i)=>amount(zone,dates.filter(key=>+(monthly?key.slice(0,2):key.slice(3))===i+1))),last:dates.at(-1)};
-      }
-
       async function loadGapOverview(requestId,zone,month,year){
         const note=$("gapCoverage"),link=$("gapOpen");
         link.href="/residual"+(year==2025&&month!=="all"?"?month="+month:"");
@@ -660,15 +626,15 @@
         if(![2025,2026].includes(+year)){note.textContent="Available for 2025 and 2026";return}
         note.textContent="Loading…";
         try{
-          const data=await fetchJson("/api/zone-gap?year="+year);
+          const data=await fetchJson("/api/gap-bars?year="+year+"&month="+month+"&zone="+encodeURIComponent(zone));
           if(requestId!==updateId)return;
-          if(data.year!==+year||!data.zones)throw Error();
-          const {labels,values,codes,last}=gapSeries(data.zones,zone,month,year);
+          if(data.year!==+year||!Array.isArray(data.values))throw Error();
+          const {values,codes,last}=data;
+          const labels=codes?codes.map(zoneName):month==="all"?MONTHS:values.map((_,i)=>String(i+1));
           const any=values.some(Number.isFinite);
           const partial=last&&(month==="all"?last!=="12-31":+last.slice(3)<new Date(+year,+month,0).getDate());
           const until=partial?" · to "+Number(last.slice(3))+" "+MONTHS[+last.slice(0,2)-1]:"";
-          note.textContent=any?(codes?" · "+codes.length+(codes.length===1?" zone":" zones"):"")+until:(data.pending?"Preparing…":"No matching data");
-          if(data.pending&&any)note.textContent+=" · updating";
+          note.textContent=any?(codes?" · "+codes.length+(codes.length===1?" zone":" zones"):"")+until:"No matching data";
           if(any){
             upsertChart(3,labels,values);
             const canvas=$("c4"),chart=charts[3];
@@ -687,7 +653,6 @@
               };
             }
           }
-          if(data.pending)setTimeout(()=>{if(requestId===updateId)loadGapOverview(requestId,zone,month,year)},15000);
         }catch{if(requestId===updateId)note.textContent="Data unavailable"}
       }
 
@@ -695,7 +660,7 @@
         window.addEventListener("hashchange", routeFromHash);
         routeFromHash();
         try{
-          await loadYears();
+          void loadYears().catch(()=>{});
           ["zone","month","year"].forEach(id => $(id).addEventListener("change", update));
           await update();
         } catch(e){
