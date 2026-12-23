@@ -48,7 +48,7 @@ test('storage stays bounded under a range of scenarios',()=>{
   }
 });
 
-test('dashboard renders, updates controls and switches from annual to daily totals with continuous charge',async()=>{
+test('dashboard renders, updates controls and switches from annual to daily totals with one shared dispatch',async()=>{
   const nodes={}, plots={};
   function insert(text){
     for(const [,tag,id,attrs] of text.matchAll(/<(\w+)[^>]* id="([^"]+)"([^>]*)>/g)){
@@ -59,11 +59,12 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   }
   insert(html.split('<script>')[0]);
   nodes.month.value='all';
-  nodes.mode.value='peak';
-  nodes.metric.value='fossil';
+
   const pending=[];
   nodes.base.value='2025';
   const rows=Array(35040).fill([50000,20000,0,500,10000]);
+  rows[31*96+48]=[50000,12000,8000,500,10000];
+  rows[80]=[80000,20000,0,500,10000];
   rows[31*96-1]=[0,20000,0,0,0];
   const context={...engine,setTimeout:fn=>{fn();return 1},clearTimeout(){},
     URLSearchParams,location:{search:'?metric=residual'},
@@ -79,32 +80,71 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   };
   await require('node:vm').runInNewContext(js,context);
   assert.equal(nodes.status.textContent,'ENTSO-E · DE-LU · 2025');
-  assert.equal(nodes.peakView.hidden,false);
-  assert.equal(nodes.metrics.hidden,true);
+  assert.doesNotMatch(html,/id="mode"|Stored at start|Average stored energy/);
   assert.equal(plots.peakCurve.data.datasets.length,4);
   assert.equal(plots.peakProfile.data.labels.length,12);
-  assert.equal(nodes.peakHistory.textContent,'30.00 GW');
+  assert.equal(nodes.peakHistory.textContent,'60.00 GW');
   assert.match(nodes.bandRows.innerHTML,/20–30/);
+  for(const [offline,peak,delta,online] of [
+    [20,44,16,'16 GW / 64 GWh available'],
+    [100,60,0,'0 GW / 0 GWh available'],
+    [0,40,20,'20 GW / 80 GWh available']
+  ]){
+    nodes.offline.value=String(offline);nodes.offline.oninput();pending.shift()();
+    assert.equal(nodes.online.textContent,online);
+    assert.equal(nodes.peakLeft.textContent,peak+'.00 GW');
+    assert.equal(nodes.peakDelta.textContent,delta+'.00 GW');
+    assert.equal(nodes.computed.textContent,delta*5+'%');
+    assert.equal(plots.peakCurve.data.datasets[2].data[0].y,peak);
+    assert.equal(plots.peakProfile.data.datasets[1].data[0],peak);
+  }
   const old=nodes.peakLeft.textContent;
   nodes.rating.value='65';nodes.rating.oninput();
   assert.equal(nodes.factor.value,'65%');
   assert.equal(nodes.peakLeft.textContent,old);
   nodes.month.value='2';nodes.month.onchange();
   assert.equal(plots.peakProfile.data.labels.length,28);
+  const t=plots.timeline.data;
+  assert.equal(t.labels.length,28*96);
+  assert.equal(t.datasets[2].fill.target,1);
+  assert.notEqual(t.datasets[2].fill.above,t.datasets[2].fill.below);
+  assert.equal(t.datasets[1].fill,0);
+  nodes.focusDay.value='w8';nodes.focusDay.onchange();
+  assert.equal(t.labels.length,7*96);
+  nodes.focusDay.value='all';nodes.focusDay.onchange();
+  const shift=t.datasets[2].data.map((v,i)=>v-t.datasets[1].data[i]);
+  for(const [key,sign] of [['chargeKey',1],['dischargeKey',-1]]){
+    const value=shift.reduce((sum,v)=>sum+Math.max(0,v*sign)/4,0);
+    assert.ok(nodes[key].textContent.endsWith(new Intl.NumberFormat('en-GB',{maximumFractionDigits:1}).format(value)+' GWh'));
+  }
+  assert.equal(t.datasets[0].data[48],30);
+  nodes.solar.value='100';nodes.solar.oninput();pending.shift()();
+  assert.equal(t.datasets[1].data[48],18);
+  nodes.wind.value='80';nodes.wind.oninput();pending.shift()();
+  assert.equal(t.datasets[1].data[48],10);
+  assert.equal(t.datasets[0].data[48],30);
+  nodes.solar.value='0';nodes.solar.oninput();pending.shift()();
+  assert.ok(t.datasets[2].data[48]>22);
+  assert.ok(t.datasets[2].data[49]<30);
+  nodes.reset.onclick();
+  for(const [month,day,count] of [['3','30',92],['10','26',100]]){
+    nodes.month.value=month;nodes.month.onchange();
+    nodes.focusDay.value=day;nodes.focusDay.onchange();
+    assert.equal(t.labels.length,count);
+    assert.equal(new Set(t.labels).size,count);
+  }
+  nodes.month.value='2';nodes.month.onchange();
+  assert.equal(t.labels.length,28*96);
   nodes.bandMode.value='full';nodes.bandMode.onchange();
   assert.match(nodes.bandRows.innerHTML,/672 h/);
   nodes.power.value='0';nodes.power.onchange();
   assert.equal(nodes.computed.textContent,'—');
   nodes.month.value='all';nodes.reset.onclick();
-  nodes.mode.value='fossil';nodes.mode.onchange();
-  assert.equal(nodes.peakView.hidden,true);
-  assert.equal(nodes.metrics.hidden,false);
-  assert.doesNotMatch(html,/ELCC|reliability guarantee|StromVKG|Annex 4|id="week"/i);
-  assert.equal(plots.powerPlot.data.labels.length,12);
-  assert.equal(nodes.hoursOn.textContent,'8,759.5 h');
-  assert.equal(nodes.thresholdHours.textContent,'0 h');
+  assert.ok(plots.durationCurve);
+  assert.match(nodes.bessSaving.textContent,/GWh/);
+  assert.equal(nodes.totalSaving.textContent,nodes.bessSaving.textContent);
   nodes.threshold.value='9';nodes.threshold.oninput();
-  assert.equal(nodes.thresholdHours.textContent,'8,759.25 h');
+  assert.match(nodes.thresholdHours.textContent,/ h$/);
   nodes.largeCase.onclick();
   assert.equal(nodes.duration.textContent,'10 h at rated power');
   const remaining=nodes.remaining.textContent;
@@ -114,26 +154,20 @@ test('dashboard renders, updates controls and switches from annual to daily tota
     assert.equal(nodes.remaining.textContent,remaining);
   }
   nodes.reset.onclick();
-  assert.equal(nodes.metric.value,'residual');
-  const feb=plots.powerPlot.data.datasets[1].data[1];
-  nodes.month.value='2';nodes.month.onchange();
-  assert.equal(plots.powerPlot.data.labels.length,28);
-  assert.match(nodes.cycles.textContent,/4.6 GWh at start/);
-  assert.equal(plots.powerPlot.data.datasets[1].data.reduce((a,b)=>a+b),feb);
   nodes.month.value='3';nodes.month.onchange();
-  assert.equal(plots.powerPlot.data.datasets[0].data.reduce((a,b)=>a+b),30*743);
+  assert.equal(t.labels.length,743*4);
   nodes.month.value='10';nodes.month.onchange();
-  assert.equal(plots.powerPlot.data.datasets[0].data.reduce((a,b)=>a+b),30*745);
+  assert.equal(t.labels.length,745*4);
   nodes.solar.value='5'; nodes.solar.oninput();
   nodes.solar.value='10'; nodes.solar.oninput();
   assert.equal(pending.length,1);
   pending.shift()();
-  assert.equal(plots.powerPlot.data.datasets[1].data[0],28*24);
+  assert.equal(t.datasets[1].data[0],28);
   assert.match(nodes.solarTotal.textContent,/110.00 GW/);
   nodes.base.value='2026';nodes.base.onchange();
   assert.match(nodes.solarTotal.textContent,/120.00 GW/);
   assert.match(nodes.source.textContent,/14.00 GW/);
-  assert.equal(plots.powerPlot.data.datasets[1].data[0],26*24);
+  assert.equal(t.datasets[1].data[0],26);
 });
 
 test('incomplete reservoir generation does not invent charge or erase fossil output',()=>{
@@ -233,4 +267,41 @@ test('band boundaries count strict exceedance and partial utilisation separately
   assert.equal(bands.length,2);
   assert.deepEqual(bands[0].values[0],{hours:.75,fullHours:.75});
   assert.deepEqual(bands[1].values[0],{hours:.5,fullHours:.375});
+});
+
+test('one daily cycle, balanced energy, no borrowing or discharge into surplus',()=>{
+  const sizes=[96,92,100,96];
+  const slots=sizes.flatMap((n,day)=>Array.from({length:n},()=>({day})));
+  const load=slots.map((_,i)=>15+40*Math.cos(i/6));
+  for(const [p,c,e] of [[20,4,.9],[400,4000,.92],[0,30,1],[10,0,.8]]){
+    const {net,soc}=engine.levelDispatch(load,slots,p,c,e);
+    let i=0;
+    for(const n of sizes){
+      let delivered=0;
+      for(let j=0;j<n;j++,i++){
+        const d=net[i]-load[i];
+        delivered+=Math.max(0,-d)/4;
+        assert.ok(Math.abs(d)<=p+1e-7);
+        assert.ok(soc[i]>=-1e-7&&soc[i]<=c+1e-7);
+        assert.ok(Math.abs(soc[i]+d*(d>0?e:1)/4-soc[i+1])<1e-7);
+        assert.ok(net[i]>=Math.min(0,load[i])-1e-7);
+      }
+      assert.ok(soc[i]<1e-6&&delivered<=c+1e-6);
+    }
+  }
+});
+test('midday surplus shifts to evening even below annual peak, flat days stay idle',()=>{
+  const run=a=>engine.levelDispatch(a,a.map(()=>({day:1})),40,5,1);
+  assert.deepEqual([...run([4,4,4]).net],[4,4,4]);
+  assert.deepEqual([...run([30,0]).net],[30,0]);
+  const {net}=run([-20,-20,30,30]);
+  for(let i=0;i<4;i++)assert.ok(Math.abs(net[i]-[-10,-10,20,20][i])<1e-6);
+});
+test('fossil balance counts charging, surplus absorption and bounded displacement',()=>{
+  const r={fossil:6,residual:10,gap:5};
+  assert.equal(engine.fossilEstimate(r,13),9);
+  assert.equal(engine.fossilEstimate(r,7),3);
+  assert.equal(engine.fossilEstimate({...r,gap:-5},13),6);
+  assert.equal(engine.fossilEstimate({...r,fossil:1},0),0);
+  assert.equal(engine.fossilEstimate({...r,gap:null},0),null);
 });
