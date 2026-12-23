@@ -245,3 +245,69 @@ function fossilEstimate(row,net){
   return Math.max(0,row.fossil+Math.max(0,newGap)-Math.max(0,row.gap));
 }
 if(typeof module!=="undefined")Object.assign(module.exports,{levelDispatch,fossilEstimate});
+
+// Maximise historical day-ahead gross margin under one ordered cycle
+// (buy, then sell, with idle slots allowed) per local calendar day.
+// Each candidate cut separates the buy and sell windows. Within a window
+// merit order is optimal since every delivered MWh has the same efficiency.
+function priceDispatch(profile,slots,power,capacity,eff){
+  const n=profile.length,net=Float64Array.from(profile),soc=new Float64Array(n+1);
+  const cash=new Float64Array(n);
+  if(power>0&&capacity>0){
+    for(let a=0,b;a<n;a=b){
+      b=a+1;
+      while(b<n&&slots[b].day===slots[a].day&&slots[b].month===slots[a].month)b++;
+      const order=[];
+      for(let i=a;i<b;i++)if(Number.isFinite(slots[i].price))order.push(i);
+      order.sort((i,j)=>slots[i].price-slots[j].price);
+      let best=0,cut=0,delivery=0,buyCeiling=-Infinity;
+      const buyLimit=power*eff/4,sellLimit=power/4;
+      for(let t=a+1;t<b;t++){
+        let left=0,right=order.length-1,buy=buyLimit,sell=sellLimit,energy=0,margin=0,lastBuy=-Infinity;
+        while(energy<capacity){
+          while(left<order.length&&order[left]>=t)left++;
+          while(right>=0&&order[right]<t)right--;
+          if(left===order.length||right<0)break;
+          const spread=slots[order[right]].price-slots[order[left]].price/eff;
+          if(spread<=1e-10)break;
+          const q=Math.min(capacity-energy,buy,sell);
+          lastBuy=slots[order[left]].price;
+          margin+=q*spread;
+          energy+=q;
+          buy-=q;sell-=q;
+          if(buy<=1e-12){left++;buy=buyLimit}
+          if(sell<=1e-12){right--;sell=sellLimit}
+          if(q<1e-12)break;
+        }
+        const tiedBuy=margin>0&&Math.abs(margin-best)<=1e-9&&slots[t-1].price===buyCeiling;
+        if(margin>best+1e-9||tiedBuy){
+          best=margin;cut=t;delivery=energy;buyCeiling=lastBuy;
+        }
+      }
+      if(!cut)continue;
+      // Split marginal trades equally across tied prices, including all
+      // four quarters of hourly products when they share the same window.
+      function allocate(indices,limit,sign){
+        let remaining=delivery;
+        for(let i=0,j;i<indices.length&&remaining>1e-10;i=j){
+          j=i+1;
+          while(j<indices.length&&slots[indices[i]].price===slots[indices[j]].price)j++;
+          const amount=Math.min(remaining,(j-i)*limit);
+          const gw=sign*4*amount/(j-i);
+          for(let k=i;k<j;k++)net[indices[k]]+=gw;
+          remaining-=amount;
+        }
+      }
+      allocate(order.filter(i=>i<cut),buyLimit,1/eff);
+      allocate(order.filter(i=>i>=cut).reverse(),sellLimit,-1);
+      for(let i=a;i<b;i++){
+        const flow=net[i]-profile[i];
+        soc[i+1]=soc[i]+flow*(flow>0?eff:1)/4;
+        if(flow)cash[i]=-flow*250*slots[i].price;
+      }
+    }
+  }
+  const before=Math.max(0,...profile),peak=Math.max(0,...net);
+  return {net,soc,cash,before,peak,reduction:before-peak};
+}
+if(typeof module!=="undefined")module.exports.priceDispatch=priceDispatch;
