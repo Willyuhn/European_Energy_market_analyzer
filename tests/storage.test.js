@@ -75,7 +75,7 @@ test('dashboard renders, updates controls and switches from annual to daily tota
     requestAnimationFrame:fn=>pending.push(fn),
     document:{getElementById:id=>nodes[id]},Option:class {},
     Chart:class {
-      constructor(node,config){assert.equal(node.tag,'canvas'); plots[node.id]=this;this.data=config.data}
+      constructor(node,config){assert.equal(node.tag,'canvas'); plots[node.id]=this;this.data=config.data;this.type=config.type}
       update(){}
     },
     fetch:async url=>({ok:true,json:async()=>url==='/api/operating-year?prices=1'?{year:2025,demonstratedMW,prices,start:Date.UTC(2024,11,31,23)/1000,rows}:url==='/api/capacity'?{
@@ -107,9 +107,10 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   }
   assert.doesNotMatch(html,/Capacity market comparison|Capacity credit factor|ratingBox|compareCredit/);
   nodes.month.value='2';nodes.month.onchange();
-  assert.deepEqual(Object.keys(plots).sort(),['durationCurve','timeline']);
+  assert.deepEqual(Object.keys(plots).sort(),['backupChart','durationCurve','timeline']);
   assert.doesNotMatch(html,/pricePlot|peakCurve|peakProfile|bandMode|#bands|bandRows/);
   assert.equal(nodes.timePanel.hidden,false);
+  assert.equal(nodes.backupPanel.hidden,true);
   const t=plots.timeline.data;
   assert.equal(t.labels.length,28*96);
   assert.equal(t.datasets[2].fill.target,1);
@@ -150,6 +151,20 @@ test('dashboard renders, updates controls and switches from annual to daily tota
   nodes.month.value='all';nodes.reset.onclick();
   assert.ok(plots.durationCurve);
   assert.equal(nodes.timePanel.hidden,true);
+  assert.equal(nodes.backupPanel.hidden,false);
+  assert.equal(plots.backupChart.type,'bar');
+  const bars=plots.backupChart.data;
+  assert.equal(bars.labels.length,12);
+  for(const [i,id] of ['backupBefore','backupAfter'].entries()){
+    assert.equal(nodes[id].textContent,Math.max(...bars.datasets[i].data).toFixed(2)+' GW');
+  }
+  context.plotBackup([{month:1,index:3,fossil:20},{month:1,index:4,fossil:12},
+    {month:2,index:5,fossil:9},{month:3,index:6,fossil:42}],{start:3,fossil:[4,15,0,NaN]});
+  assert.deepEqual([...bars.datasets[0].data.slice(0,3)],[20,9,null]);
+  assert.deepEqual([...bars.datasets[1].data.slice(0,3)],[15,0,null]);
+  nodes.solar.value='500';nodes.solar.onchange();
+  assert.equal(bars.datasets[0].data[2],10);
+  assert.equal(bars.datasets[1].data[2],0);
   assert.doesNotMatch(html,/peakFlow|Avg\. buy|Avg\. sell/);
   assert.match(nodes.totalSaving.textContent,/GWh/);
   assert.match(nodes.remaining.textContent,/GWh/);
