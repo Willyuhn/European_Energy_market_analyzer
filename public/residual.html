@@ -69,11 +69,12 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <section><h2>Fossil displacement</h2><strong id="totalSaving"></strong></section>
 <section><h2>Fossil remaining</h2><strong id="remaining"></strong></section>
 </div>
-<div class="layout"><aside class="box" id="inputs"><div class="line"><h2>BESS fleet</h2><button id="reset">Reset</button></div>
+<div class="layout"><aside class="box" id="inputs"><div class="line"><h2>Battery fleet</h2><button id="reset">Reset</button></div>
 <p class="note" id="source"></p><div class="controls" id="battery"></div>
-<p class="note">Offline units reduce both power and energy. At 0% the full fleet operates.</p>
-<p id="online" style="color:#51e3ce;margin:5px 0 12px"></p>
-<div class="line"><button id="largeCase">400 GW × 10 h</button><a id="hoursLink" href="#yearPanel">Fossil hours ↓</a></div>
+<p class="note">Some batteries lack sufficient charge. Others are committed to power purchase agreements, tolling agreements, intraday trading or balancing markets.</p>
+<p id="online" class="note"></p>
+<p id="availablePower" style="color:#51e3ce;margin:5px 0 12px"></p>
+<div class="line"><a id="hoursLink" href="#yearPanel">Fossil hours ↓</a></div>
 <p class="note" id="duration"></p>
 <hr>
 <div id="expansion"><h2>Renewable fleet</h2>
@@ -127,7 +128,7 @@ function queueRender(){
 const options=[
  ['power','Total power','GW',0,500,0,0.01],['capacity','Energy','GWh',0,5000,0,0.01],
  ['eff','Round-trip efficiency','%',60,100,92,1],
- ['offline','BESS unavailable','%',0,100,0,1],
+ ['offline','Unavailable for day-ahead trading','%',0,100,33,1],
  ['solar','Total solar','GW',0,500,0,0.01],['wind','Total wind','GW',0,500,0,0.01]];
 for(const [id,title,unit,min,max,value,step] of options){
   el(['solar','wind'].includes(id)?'renewables':'battery').insertAdjacentHTML('beforeend',
@@ -135,7 +136,6 @@ for(const [id,title,unit,min,max,value,step] of options){
   el(id).oninput=()=>{el(id+'Val').value=el(id).value+' '+unit;queueRender()};
   el(id).onchange=render;
 }
-el('largeCase').onclick=()=>{el('power').value='400';el('capacity').value='4000';render()};
 function setFleet(){
   const m=el('month').value==='all'?12:+el('month').value;
   if(!startFleet||!endFleet)return;
@@ -380,7 +380,6 @@ async function loadYear(){
       el('power').dataset.missing='true';
     }
     setFleet();
-    if(link.get('battery')==='400x10'){el('power').value='400';el('capacity').value='4000'}
     if(link.get('battery')==='500x750'){el('power').value='500';el('capacity').value='750'}
     if(link.get('scenario')==='november'&&el('month').value==='11'){
       el('solar').value='430.08';el('wind').value='353.81';
@@ -416,7 +415,8 @@ function render(){
   const share=(100-cfg.offline)/100;
   cfg.power*=share;
   cfg.capacity*=share;
-  el('online').textContent=fmt(cfg.power)+' GW / '+fmt(cfg.capacity)+' GWh available';
+  el('online').textContent=(100-cfg.offline)+'% of the installed fleet available for day-ahead trading';
+  el('availablePower').textContent=fmt(cfg.power)+' GW / '+fmt(cfg.capacity)+' GWh available';
   const month=el('month').value,full=month==='all';
   if(!peakRows)return;
   el('inputs').className=full?'box':'box monthly';
