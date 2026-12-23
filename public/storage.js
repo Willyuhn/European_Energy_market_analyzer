@@ -238,7 +238,7 @@ function levelDispatch(profile,slots,power,capacity,eff){
 
 // Hold non-fossil supply and exchanges fixed. Positive net additions
 // first cover recorded renewable deficits, capped at observed fossil GW.
-// Grid charging beyond renewable surplus counts as fossil demand.
+// Changes in demand above renewable supply count towards fossil demand.
 function fossilEstimate(row,net){
   if(row.gap==null||!Number.isFinite(row.fossil))return null;
   const newGap=row.gap+net-row.residual;
@@ -253,6 +253,9 @@ if(typeof module!=="undefined")Object.assign(module.exports,{levelDispatch,fossi
 function priceDispatch(profile,slots,power,capacity,eff){
   const n=profile.length,net=Float64Array.from(profile),soc=new Float64Array(n+1);
   const cash=new Float64Array(n);
+  // Grid-side surplus limits charging before losses. Express both sides
+  // in deliverable GWh for the merit-order search and its replay.
+  const buyLimit=Float64Array.from(profile,v=>Math.min(power,Math.max(0,-v))*eff/4);
   if(power>0&&capacity>0){
     for(let a=0,b;a<n;a=b){
       b=a+1;
@@ -261,21 +264,24 @@ function priceDispatch(profile,slots,power,capacity,eff){
       for(let i=a;i<b;i++)if(Number.isFinite(slots[i].price))order.push(i);
       order.sort((i,j)=>slots[i].price-slots[j].price);
       let best=0,cut=0,delivery=0,buyCeiling=-Infinity;
-      const buyLimit=power*eff/4,sellLimit=power/4;
+      const buyers=order.filter(i=>buyLimit[i]>1e-12);
+      if(!buyers.length)continue;
+      const sellLimit=power/4;
       for(let t=a+1;t<b;t++){
-        let left=0,right=order.length-1,buy=buyLimit,sell=sellLimit,energy=0,margin=0,lastBuy=-Infinity;
+        let left=0,right=order.length-1,buy=0,sell=sellLimit,energy=0,margin=0,lastBuy=-Infinity;
         while(energy<capacity){
-          while(left<order.length&&order[left]>=t)left++;
+          while(left<buyers.length&&buyers[left]>=t)left++;
           while(right>=0&&order[right]<t)right--;
-          if(left===order.length||right<0)break;
-          const spread=slots[order[right]].price-slots[order[left]].price/eff;
+          if(left===buyers.length||right<0)break;
+          if(!buy)buy=buyLimit[buyers[left]];
+          const spread=slots[order[right]].price-slots[buyers[left]].price/eff;
           if(spread<=1e-10)break;
           const q=Math.min(capacity-energy,buy,sell);
-          lastBuy=slots[order[left]].price;
+          lastBuy=slots[buyers[left]].price;
           margin+=q*spread;
           energy+=q;
           buy-=q;sell-=q;
-          if(buy<=1e-12){left++;buy=buyLimit}
+          if(buy<=1e-12){left++;buy=0}
           if(sell<=1e-12){right--;sell=sellLimit}
           if(q<1e-12)break;
         }
@@ -285,21 +291,25 @@ function priceDispatch(profile,slots,power,capacity,eff){
         }
       }
       if(!cut)continue;
-      // Split marginal trades equally across tied prices, including all
-      // four quarters of hourly products when they share the same window.
-      function allocate(indices,limit,sign){
+      // Share tied prices proportionally to feasible volume. Equal
+      // division could charge a quarter-hour beyond its own surplus.
+      function allocate(indices,charging){
         let remaining=delivery;
         for(let i=0,j;i<indices.length&&remaining>1e-10;i=j){
           j=i+1;
           while(j<indices.length&&slots[indices[i]].price===slots[indices[j]].price)j++;
-          const amount=Math.min(remaining,(j-i)*limit);
-          const gw=sign*4*amount/(j-i);
-          for(let k=i;k<j;k++)net[indices[k]]+=gw;
-          remaining-=amount;
+          let volume=0;
+          for(let k=i;k<j;k++)volume+=charging?buyLimit[indices[k]]:sellLimit;
+          const fraction=Math.min(1,remaining/volume);
+          for(let k=i;k<j;k++){
+            const slot=indices[k];
+            net[slot]+=fraction*(charging?Math.min(power,-profile[slot]):-power);
+          }
+          remaining-=fraction*volume;
         }
       }
-      allocate(order.filter(i=>i<cut),buyLimit,1/eff);
-      allocate(order.filter(i=>i>=cut).reverse(),sellLimit,-1);
+      allocate(buyers.filter(i=>i<cut),true);
+      allocate(order.filter(i=>i>=cut).reverse(),false);
       for(let i=a;i<b;i++){
         const flow=net[i]-profile[i];
         soc[i+1]=soc[i]+flow*(flow>0?eff:1)/4;
