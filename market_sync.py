@@ -73,13 +73,61 @@ def fetch(job):
         r={f:[v.get(t) for t in range(a,b,900)] for f,v in series.items() if f in ['load','B16','B18','B19'] or f in ['B0'+str(n) for n in range(2,9)]}
     if not r:raise ValueError('empty')
     save(root/f'{c}-{k}-{m}.json',r)
+def pump(work,history,deadline,stats,workers=8,clock=time.monotonic):
+    """Refill free network slots independently. The shared request gate still
+    spaces every request and enforces the account-wide pause after a 429."""
+    from concurrent.futures import wait,FIRST_COMPLETED
+    from residual import RatePaused
+    q=iter(work)
+    inflight={}
+    dirty=set()
+    paused=False
+    def report():
+        save(root/'progress.json',history)
+        save(root/'last-run.json',stats)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        while True:
+            while not paused and clock()<deadline and len(inflight)<workers:
+                item=next(q,None)
+                if item is None:break
+                tag,job=item[-2:]
+                inflight[pool.submit(fetch,job)]=(tag,job,clock())
+                stats['attempts']+=1
+            if not inflight:break
+            ready,_=wait(inflight,return_when=FIRST_COMPLETED)
+            for future in ready:
+                tag,job,t0=inflight.pop(future)
+                try:
+                    future.result()
+                    history[tag]={'done':str(today)}
+                    stats['saved']+=1
+                    if job[1]!='daily':dirty.add(job[0])
+                    result='saved'
+                except Exception as e:
+                    code=getattr(e,'code',0)
+                    paused=paused or isinstance(e,RatePaused) or code in (401,403,429)
+                    result=str(code or type(e).__name__)
+                    errors=stats['errors']
+                    errors[result]=errors.get(result,0)+1
+                    attempts=history.get(tag,{}).get('failures',0)+1
+                    delay=21600 if code in (400,404) or isinstance(e,ValueError) else min(3600,600*2**min(3,attempts-1))
+                    history[tag]={'retry':time.time()+delay,'failures':attempts,'reason':result}
+                print(tag,result,round(clock()-t0,1),flush=True)
+            report()
+    stats['paused']=paused
+    for code in sorted(dirty):
+        t0=clock()
+        ingest(code)
+        stats['publish_seconds']=round(stats['publish_seconds']+clock()-t0,2)
+
 def run():
     global key
     lock=(root/'sync.lock').open('a')
     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:return
-    save(root/'last-run.json',{'started':time.time(),'status':'running'})
-    deadline=time.monotonic()+210
+    stats=dict(started=time.time(),status='running',attempts=0,saved=0,errors={},publish_seconds=0)
+    save(root/'last-run.json',stats)
+    deadline=time.monotonic()+190
     sql(init=True)
     for c in ['DE-LU']+[z for z in zones if z!='DE-LU']:ingest(c)
     if '--seed' in sys.argv:return
@@ -97,22 +145,15 @@ def run():
     ordered=sorted(tasks)
     daily=[j for j in ordered if not j[0]]
     old=[j for j in ordered if j[0]]
-    work=daily[:2]+old[:1]+daily[2:4]+old[1:3]+daily[4:6]+old[3:9]
-    for i in range(0,min(6,len(work)),3):
-        if time.monotonic()+85>deadline:break
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            futures=[(j,pool.submit(fetch,j[-1])) for j in work[i:i+3]]
-            for (_,_,_,tag,job),f in futures:
-                try:
-                    f.result()
-                    history[tag]={'done':str(today)}
-                    print(tag,'saved')
-                except Exception as e:
-                    history[tag]={'retry':time.time()+3600}
-                    print(tag,type(e).__name__,getattr(e,'code',0))
-        save(state,history)
-        for c in set(j[-1][0] for j,f in futures):ingest(c)
-    save(root/'last-run.json',{'finished':time.time(),'status':'ok','pending_at_start':len(tasks)})
+    # Reserve one slot in four for daily corrections until caught up.
+    work=[]
+    while daily or old:
+        work.extend(daily[:1]+old[:3])
+        daily,old=daily[1:],old[3:]
+    stats['pending_at_start']=len(tasks)
+    pump(work,history,deadline,stats)
+    stats.update(finished=time.time(),status='ok')
+    save(root/'last-run.json',stats)
 if __name__=='__main__':
     try:run()
     except Exception as exc:
