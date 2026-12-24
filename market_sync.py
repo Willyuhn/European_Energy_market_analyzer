@@ -23,21 +23,19 @@ def days(start,end,series):
         result.append([str(start),midnight(start),{k:v[i:j] for k,v in series.items() if k in ['load','B16','B18','B19'] or k in ['B0'+str(n) for n in range(2,9)]}])
         start=nxt
     return result
-def publish(c):
-    sql(zone=c,build=True,edges=[(edge(i)-edge(1))//900 for i in range(1,14)])
 def ingest(c):
     de=c=='DE-LU'
     base=root.parent/'hours-2025' if de else root
     stamp=root/(c+'.synced')
     last=stamp.stat().st_mtime if stamp.exists() else 0
     now=time.time()
-    changed=False
+    batch=[]
+    annual={}
     def newer(p):return p.exists() and p.stat().st_mtime>last
     for y in (2025,2026):
         p=root.parent/f'net-fleet-mw-{y}.json' if de else root/f'{c}-A68-{y}.json'
         if newer(p):
-            sql(zone=c,annual={y:json.loads(p.read_text())})
-            changed=True
+            annual[y]=json.loads(p.read_text())
     loadfile=base/f'{c}-A65-1.json'
     load=json.loads(loadfile.read_text()) if newer(loadfile) else None
     for m in range(1,13):
@@ -48,10 +46,9 @@ def ingest(c):
         if de and newer(demand):series.update(json.loads(demand.read_text()))
         if load:series['load']=load['load'][(edge(m)-edge(1))//900:(edge(m+1)-edge(1))//900]
         if series:
-            sql(zone=c,days=days(dt.date(2025,m,1),dt.date(2025+m//12,m%12+1,1),series))
-            changed=True
-    if changed:
-        publish(c)
+            batch.extend(days(dt.date(2025,m,1),dt.date(2025+m//12,m%12+1,1),series))
+    if batch or annual:
+        sql(zone=c,days=batch,annual=annual,build=True,edges=[(edge(i)-edge(1))//900 for i in range(1,14)])
         stamp.touch()
         os.utime(stamp,(now,now))
 def fetch(job):
