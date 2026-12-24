@@ -146,7 +146,7 @@ def combine(generation, load, start, end):
     return {code:[values.get(t) for t in range(start,end,900)] for code,values in series.items()}
 
 
-def capacity(xml, year):
+def capacity(xml, year, zone=ZONE):
     root = ET.fromstring(xml)
     for tag in root.iter():
         tag.tag = tag.tag.split("}")[-1]
@@ -155,7 +155,7 @@ def capacity(xml, year):
         code = ts.findtext("MktPSRType/psrType")
         if code not in ("B02", "B03", "B04", "B05", "B06", "B07", "B08", "B16", "B18", "B19", "B25"):
             continue
-        if ts.findtext("inBiddingZone_Domain.mRID") != ZONE or ts.findtext("quantity_Measure_Unit.name") != "MAW":
+        if ts.findtext("inBiddingZone_Domain.mRID") != zone or ts.findtext("quantity_Measure_Unit.name") != "MAW":
             continue
         for period in ts.findall("Period"):
             if not stamp(period.findtext("timeInterval/start")) <= bounds(f"{year}-06-01")[0] < stamp(period.findtext("timeInterval/end")):
