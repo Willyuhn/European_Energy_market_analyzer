@@ -618,20 +618,33 @@
         }
       }
 
-      async function loadGapOverview(requestId,zone,month,year){
+      let gapCheckedAt=0, gapRequest=0;
+      function refreshGap(){
+        if(document.hidden||!currentYear||Date.now()-gapCheckedAt<60000)return;
+        void loadGapOverview(updateId,currentZone,currentMonth,currentYear,true);
+      }
+      window.addEventListener("focus",refreshGap);
+      window.addEventListener("pageshow",refreshGap);
+      window.setInterval?.(refreshGap,300000);
+      async function loadGapOverview(requestId,zone,month,year,refresh=false){
+        const attempt=++gapRequest;
+        gapCheckedAt=Date.now();
         const note=$("gapCoverage"),link=$("gapOpen");
         link.href="/residual"+(year==2025&&month!=="all"?"?month="+month:"");
-        if(charts[3]){charts[3].destroy();charts[3]=null}
-        $("c4").onclick=null;
+        if(!refresh){
+          if(charts[3]){charts[3].destroy();charts[3]=null}
+          $("c4").onclick=null;
+        }
         if(![2025,2026].includes(+year)){note.textContent="Available for 2025 and 2026";return}
-        note.textContent="Loading…";
+        if(!refresh)note.textContent="Loading…";
         try{
           const data=await fetchJson("/api/gap-bars?year="+year+"&month="+month+"&zone="+encodeURIComponent(zone));
-          if(requestId!==updateId)return;
+          if(requestId!==updateId||attempt!==gapRequest)return;
           if(data.year!==+year||!Array.isArray(data.values))throw Error();
           const {values,codes,last}=data;
           const labels=codes?codes.map(zoneName):month==="all"?MONTHS:values.map((_,i)=>String(i+1));
           const any=values.some(Number.isFinite);
+          if(refresh&&!any&&charts[3])return;
           const partial=last&&(month==="all"?last!=="12-31":+last.slice(3)<new Date(+year,+month,0).getDate());
           const until=partial?" · to "+Number(last.slice(3))+" "+MONTHS[+last.slice(0,2)-1]:"";
           note.textContent=any?(codes?" · "+codes.length+(codes.length===1?" zone":" zones"):"")+until:"No matching data";
@@ -653,7 +666,7 @@
               };
             }
           }
-        }catch{if(requestId===updateId)note.textContent="Data unavailable"}
+        }catch{if(requestId===updateId&&attempt===gapRequest&&(!refresh||!charts[3]))note.textContent="Data unavailable"}
       }
 
       async function init(){
