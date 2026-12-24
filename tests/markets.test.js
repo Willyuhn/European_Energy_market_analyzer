@@ -39,3 +39,14 @@ test('an isolated month cannot receive energy from an earlier month',()=>{
  const r=scenarioWindow(slots,cfg,market,1,2,true);
  assert.deepEqual([...r.net],[10]);
 });
+test('zonal A75 output supports battery trading without A68 nameplate data',()=>{
+ const {calibrateMarket,scenario}=require('../public/storage.js');
+ const rows=Array.from({length:96},(_,i)=>({month:1,day:1,residual:i<48?12:19,solar:2,wind:1,fossil:i<48?5:12,price:i<48?10:140}));
+ const market=calibrateMarket(rows,{2025:{},2026:{}},{1:{B04:12000}});
+ assert.equal(market.limits[1].available,12);
+ const result=scenario(rows,{solar:0,wind:0,historical:{solar:0,wind:0},power:1,capacity:2,eff:92},market);
+ assert.ok(result.solar.every(x=>x===2)&&result.wind.every(x=>x===1));
+ assert.ok(result.net.some((x,i)=>x>rows[i].residual));
+ assert.ok(result.net.some((x,i)=>x<rows[i].residual));
+ assert.ok(result.fossil.every(Number.isFinite));
+});
