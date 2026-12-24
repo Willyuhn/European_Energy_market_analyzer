@@ -232,6 +232,103 @@ def publish_mysql(folder):
         print('V4 worker wake',response.status)
 
 
+def merge_inputs(folder,code,year,end,updates):
+    import shutil,subprocess
+    from pathlib import Path
+    node=shutil.which("node") or "/opt/alt/alt-nodejs24/root/usr/bin/node"
+    start=dt.date(year,1,1)
+    first=midnight(start)
+    payload=dict(zone=code,year=year,first=first,end=midnight(end),updates=updates)
+    result=subprocess.run([node,str(Path(__file__).with_name('preview.js')),'--gap-inputs'],
+        input=json.dumps(payload),capture_output=True,text=True,timeout=22,check=True)
+    data=json.loads(result.stdout)
+    file=folder/f'{code}-{year}.json'
+    cached=json.loads(file.read_text()) if file.exists() else {}
+    fuels=['load','B16','B19']
+    if code in OFFSHORE:
+        if 'B18' in cached.get('fuels',[]) or any(v is not None for v in data.get('B18',[])):
+            fuels.append('B18')
+        elif not cached.get('days'):
+            return
+    if not all(any(v is not None for v in data.get(k,[])) for k in fuels):return
+    series={k:{first+900*i:v for i,v in enumerate(data[k]) if v is not None} for k in fuels}
+    days=cached.get('days',{})
+    changed=False
+    for d,entry in totals(start,end,series).items():
+        if entry[1]>days.get(d,[0,0])[1]:
+            days[d]=entry
+            changed=True
+    if changed:
+        # Keep the regular daily job due if the final day is still missing.
+        last=(end-dt.timedelta(days=1)).strftime('%m-%d')
+        until=str(end) if last in days else cached.get('end',str(start))
+        save(file,dict(end=until,days=days,fuels=fuels))
+
+
+def backfill_inputs(folder,today):
+    """Bounded, resumable import. Track attempted feeds separately from valid samples."""
+    from concurrent.futures import ThreadPoolExecutor
+    state=folder/'input-progress.json'
+    progress=json.loads(state.read_text()) if state.exists() else {}
+    queue=[]
+    for year in (2026,2025):
+        end=min(today,dt.date(year+1,1,1))
+        if end<=dt.date(year,1,1):continue
+        for code in ZONES:
+            name=f'{code}-{year}'
+            file=folder/(name+'.json')
+            row=json.loads(file.read_text()) if file.exists() else {}
+            missing=sum(t-v for g,v,t in row.get('days',{}).values())
+            for fuel in ['load','B16','B19']+(['B18'] if code in OFFSHORE else []):
+                tag=name+'-'+fuel
+                rec=progress.get(tag,{})
+                if rec.get('end')==str(end) or rec.get('retry',0)>time.time():continue
+                rank=0 if missing>340 else 1 if not row.get('days') else 2
+                queue.append((rank,-year,code,fuel,tag,end))
+    if not queue:return
+    key=token()
+    def read(job):
+        _,ny,code,fuel,tag,end=job
+        prior=progress.get(tag,{}).get('end')
+        start=dt.date(-ny,1,1)
+        if prior:start=max(start,dt.date.fromisoformat(prior)-dt.timedelta(days=2))
+        a,b=midnight(start),midnight(end)
+        kind='A65' if fuel=='load' else 'A75'
+        try:
+            xml=download(kind,a,b,key,ZONES[code],None if fuel=='load' else fuel,timeout=75)
+            if b'No matching data' in xml:values={}
+            else:
+                values=parse(xml,kind,a,b,ZONES[code]).get(fuel,{})
+                if not values:raise ValueError('empty series')
+        except HTTPError as exc:
+            if exc.code!=400 or b'No matching data' not in exc.read(4096):raise
+            values={}
+        return [a,[values.get(i) for i in range(a,b,900)]]
+    print('V4 input feeds pending',len(queue))
+    for block in (0,3,6):
+        if time.monotonic()+82>deadline or remaining<block+3:break
+        jobs=sorted(queue)[block:block+3]
+        if not jobs:break
+        groups={}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures=[pool.submit(read,j) for j in jobs]
+            for job,future in zip(jobs,futures):
+                _,ny,c,fuel,tag,end=job
+                try:
+                    groups.setdefault((c,-ny,end),{})[fuel]=future.result()
+                except Exception as exc:
+                    progress.setdefault(tag,{})['retry']=time.time()+1800
+                    print('V4 input retry',tag,type(exc).__name__,getattr(exc,'code',0))
+        for (c,y,end),updates in groups.items():
+            if not updates:continue
+            merge_inputs(folder,c,y,end,updates)
+            for fuel,(_,values) in updates.items():
+                tag=f'{c}-{y}-{fuel}'
+                progress[tag]=dict(end=str(end),reported=len(values)-values.count(None))
+                print('V4 input saved',tag,progress[tag]['reported'])
+        save(state,progress)
+
+
 def batch(folder):
     global deadline, remaining
     with (folder/'lock').open('a') as lock:
@@ -266,6 +363,11 @@ def batch(folder):
             except Exception as exc:
                 print(tag,type(exc).__name__,getattr(exc,'code',0))
             save(state,history)
+        if (folder/'input-progress.json').exists():
+            try:
+                backfill_inputs(folder,today)
+            except Exception as exc:
+                print('V4 input deferred',type(exc).__name__)
         if not marker.exists() or any(p.stat().st_mtime>marker.stat().st_mtime for p in folder.glob('*-20??.json')):
             try:
                 publish_mysql(folder)
