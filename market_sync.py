@@ -13,7 +13,19 @@ today=dt.datetime.now(BERLIN).date()
 priority=['DE-LU','PL','FR','NL','AT','ES','DK1','DK2','CZ','PT']
 zones=priority+[c for c in ZONES if c not in priority]
 def sql(**kwargs):
-    subprocess.run([node,str(Path(__file__).with_name('market_db.js'))],input=json.dumps(kwargs,allow_nan=False),text=True,timeout=40,check=True)
+    # A deployment may replace the build directory while a batch is running.
+    # Resolve the current Node dependencies again at each database call.
+    app=root.parent.parent/'domains/test.enerlyzer.org/hbuilds/current/nodejs'
+    payload=json.dumps(kwargs,allow_nan=False)
+    for attempt in range(2):
+        try:
+            subprocess.run([node,str(Path(__file__).resolve().with_name('market_db.js'))],
+                cwd=app if app.is_dir() else Path(__file__).resolve().parent,
+                input=payload,text=True,timeout=40,check=True)
+            return
+        except (FileNotFoundError,subprocess.CalledProcessError):
+            if attempt:raise
+            time.sleep(2)
 def days(start,end,series):
     result=[]
     a=midnight(start)
@@ -108,6 +120,7 @@ def pump(work,history,deadline,stats,workers=8,clock=time.monotonic):
                     errors[result]=errors.get(result,0)+1
                     attempts=history.get(tag,{}).get('failures',0)+1
                     delay=21600 if code in (400,404) or isinstance(e,ValueError) else min(3600,600*2**min(3,attempts-1))
+                    if isinstance(e,subprocess.SubprocessError):delay=120
                     history[tag]={'retry':time.time()+delay,'failures':attempts,'reason':result}
                 print(tag,result,round(clock()-t0,1),flush=True)
             report()
