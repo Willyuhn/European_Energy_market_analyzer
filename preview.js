@@ -261,7 +261,33 @@ function prepareComparison(){
   return reading;
 }
 
-function createPreview(request = fetch, getBars = chartReader()) {
+function simReader(read){
+  const cache=new Map();
+  return async code=>{
+    const current=cache.get(code);
+    if(current&&current.until>Date.now())return current.promise;
+    if(cache.size>=48)cache.delete(cache.keys().next().value);
+    const item={until:Date.now()+120000};
+    item.promise=read(code).then(result=>{
+      if(!result)cache.delete(code);
+      return result;
+    }).catch(e=>{cache.delete(code);throw e});
+    cache.set(code,item);
+    return item.promise;
+  };
+}
+let simPool;
+const simulation=simReader(async zone=>{
+  simPool??=require('mysql2/promise').createPool({...databaseOptions(),connectionLimit:3,queueLimit:50,maxIdle:1,idleTimeout:30000});
+  if(!zone){
+    const [rows]=await simPool.query('SELECT zone,months FROM enerlyzer_sim_v1 WHERE year_id=2025 ORDER BY zone');
+    return Buffer.from(JSON.stringify(rows.map(r=>({zone:r.zone,months:r.months.split(',').map(Number)}))));
+  }
+  const [rows]=await simPool.execute('SELECT payload FROM enerlyzer_sim_v1 WHERE zone=? AND year_id=2025',[zone]);
+  return rows[0]?.payload;
+});
+
+function createPreview(request = fetch, getBars = chartReader(), getSim = simulation) {
   const page = fs.readFileSync(path.join(__dirname, "public/index.html"), "utf8")
     .replace("<title>", "<title>[V4] ")
     .replace('<div class="sub">', '<div style="margin:14px 0"><a style="color:#00f5d4" href="/residual">Residual load &amp; BESS ↗</a></div><div class="sub">');
@@ -283,8 +309,18 @@ function createPreview(request = fetch, getBars = chartReader()) {
         return res.writeHead(200, {"Content-Type":"text/javascript; charset=utf-8"}).end(fs.readFileSync(path.join(__dirname,"public/storage.js")));
       }
       if (url.pathname === "/residual") {
-        if(!process.env.NODE_TEST_CONTEXT){void prices();pilot("capacity")}
+
         return res.writeHead(200, {"Content-Type":"text/html; charset=utf-8"}).end(lab);
+      }
+      if(url.pathname==='/api/simulation'){
+        const zone=url.searchParams.get('zone');
+        if(url.searchParams.size!==(zone===null?0:1)||zone!==null&&(!/^[A-Za-z0-9-]{2,32}$/.test(zone)||!page.includes('value="'+zone+'"')))return res.writeHead(400).end();
+        const data=await getSim(zone);
+        if(!data)return res.writeHead(404).end();
+        const headers={'Content-Type':'application/json','Cache-Control':'public, max-age=120','Vary':'Accept-Encoding'};
+        if(zone&&/\bgzip\b/.test(req.headers['accept-encoding']||''))headers['Content-Encoding']='gzip';
+        else if(zone)return res.writeHead(200,headers).end(require('node:zlib').gunzipSync(data));
+        return res.writeHead(200,headers).end(data);
       }
       if (url.pathname === "/api/zone-gap"){
         const year=url.searchParams.get("year");
@@ -554,6 +590,7 @@ if(require.main===module&&process.argv[2]==='--gap-inputs'){
   });
 }
 module.exports = createPreview;
+module.exports.simReader=simReader;
 module.exports.priceGrid=priceGrid;
 
 module.exports.gapPeriods=gapPeriods;
