@@ -364,6 +364,16 @@ function gapPeriods(year,month,zoneList,rows,today){
   return out;
 }
 
+// Hold the comparison during the staggered midnight refresh. A measured
+// coverage shortfall still counts once the date is present for every zone.
+function waitForDailyRows(previous,next,present){
+  if(!previous||!next.last)return false;
+  const prior=JSON.parse(previous);
+  if(!prior.last||!prior.codes?.length||prior.last>=next.last)return false;
+  const days=(Date.parse(next.year+'-'+next.last)-Date.parse(next.year+'-'+prior.last))/86400000;
+  return days===1 && prior.codes.some(z=>!present.has(z));
+}
+
 async function publishGap(){
   const cfg=databaseOptions();
   const conn=await require('mysql2/promise').createConnection(cfg);
@@ -431,9 +441,19 @@ async function publishGap(){
     stage='publish';
     const [prior]=await conn.query('SELECT * FROM enerlyzer_gap_charts_v1');
     const oldBars=new Map(prior.map(r=>[[r.year_id,r.month_id,r.zone].join('/'),r.payload]));
+    const completed=new Date(Date.parse(today)-86400000).toISOString().slice(0,10);
+    const present=new Set(days.filter(row=>row[1]===completed).map(row=>row[0]));
+    const held=new Set();
     const pending=[];
     for(const year of [2025,2026])for(let month=0;month<=12;month++){
-      for(const row of gapPeriods(year,month,zones,series,today)){
+      const group=gapPeriods(year,month,zones,series,today);
+      const priorAll=oldBars.get([year,month,'all'].join('/'));
+      const next=JSON.parse(group[group.length-1][3]);
+      if(year+'-'+next.last===completed && waitForDailyRows(priorAll,next,present)){
+        if(!month)held.add(year);
+        continue;
+      }
+      for(const row of group){
         if(oldBars.get(row.slice(0,3).join('/'))!==row[3])pending.push(row);
       }
     }
@@ -446,7 +466,7 @@ async function publishGap(){
       const {codes,values}=JSON.parse(payload);
       if(y===2025&&!codes.includes('DE-LU'))throw Error('reference');
       const mismatches=codes.filter((z,i)=>Math.abs(values[i]-(previous[y]?.[z]??-1))>.10001);
-      if(mismatches.length)throw Error('difference');
+      if(!held.has(Number(y))&&mismatches.length)throw Error('difference');
       return [y,codes.length,Buffer.byteLength(payload),values[codes.indexOf('DE-LU')]];
     });
     await conn.commit();
