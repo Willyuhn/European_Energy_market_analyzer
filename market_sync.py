@@ -64,9 +64,24 @@ def ingest(c):
         sql(zone=c,days=batch,annual=annual,build=True,edges=[(edge(i)-edge(1))//900 for i in range(1,14)])
         stamp.touch()
         os.utime(stamp,(now,now))
+def recheck(c,m,history):
+    # The old monthly cache discarded the withdrawal side. Scan each file once.
+    tag=f'{c}-sides-{m}'
+    if history.get(tag,{}).get('done'):return False
+    file=root/f'{c}-A75-{m}.json'
+    if not file.exists():return False
+    data=json.loads(file.read_text())
+    # A whole fuel can report withdrawals only for an entire month.
+    missing=any(k.startswith('B') and None in v for k,v in data.items())
+    if missing or c in ('FR','BE','HU'):return True
+    history[tag]={'done':'complete'}
+    return False
+
 def fetch(job):
     c,k,m=job
     zone=ZONES[c]
+    repair=k=='sides'
+    if repair:k='A75'
     if k=='daily':
         first=today-dt.timedelta(days=3)
         a,b=midnight(first),midnight(today)
@@ -82,7 +97,15 @@ def fetch(job):
         series=parse(xml,k,a,b,zone,include_consumption=True)
         r={f:[v.get(t) for t in range(a,b,900)] for f,v in series.items() if f in PROFILE}
     if not r:raise ValueError('empty')
-    save(root/f'{c}-{k}-{m}.json',r)
+    file=root/f'{c}-{k}-{m}.json'
+    if repair:
+        old=json.loads(file.read_text())
+        for f,values in old.items():
+            if f not in r:r[f]=values
+            else:
+                if len(values)!=len(r[f]):raise ValueError('alignment')
+                r[f]=[new if new is not None else prev for prev,new in zip(values,r[f])]
+    save(file,r)
 def pump(work,history,deadline,stats,workers=8,clock=time.monotonic):
     """Refill free network slots independently. The shared request gate still
     spaces every request and enforces the account-wide pause after a 429."""
@@ -153,6 +176,13 @@ def run():
             rec=history.get(tag,{})
             if rec.get('retry',0)>time.time() or rec.get('done')==str(today):continue
             tasks.append((0 if k=='daily' else 1,i,rec.get('retry',0),tag,(c,k,m)))
+        if c!='DE-LU':
+            for m in range(1,13):
+                tag=f'{c}-sides-{m}'
+                if history.get(tag,{}).get('retry',0)>time.time():continue
+                if recheck(c,m,history):
+                    tasks.append((1, -1 if c in ('FR','BE','HU') else i, m, tag, (c,'sides',m)))
+    save(state,history)
     ordered=sorted(tasks)
     daily=[j for j in ordered if not j[0]]
     old=[j for j in ordered if j[0]]
