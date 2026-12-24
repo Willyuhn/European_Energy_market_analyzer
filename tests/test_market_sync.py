@@ -28,3 +28,19 @@ class Scheduler(unittest.TestCase):
    self.m.pump(self.work,self.h,time.monotonic()+2,self.stats,1)
   self.assertEqual(self.stats['attempts'],1)
   self.assertTrue(self.stats['paused'])
+ def test_one_sql_call_per_zone(self):
+  m=self.m
+  m.save(m.root/'PL-A65-1.json',{'load':[500]*35040})
+  m.save(m.root/'PL-A75-1.json',{'B04':[10]*2976})
+  m.save(m.root/'PL-A68-2025.json',{'B16':14000})
+  with patch.object(m,'sql') as sql:
+   m.ingest('PL')
+   m.ingest('PL')
+   self.assertEqual(sql.call_count,1)
+   payload=sql.call_args.kwargs
+   self.assertEqual(len(payload['days']),365)
+   self.assertEqual(payload['annual'][2025]['B16'],14000)
+   self.assertTrue(payload['build'])
+   self.assertEqual(payload['days'][0][2]['B04'][0],10)
+   self.assertEqual(sum(len(s['load']) for _,_,s in payload['days']),35040)
+   self.assertEqual(set(len(s['load']) for _,_,s in payload['days']),{92,96,100})
