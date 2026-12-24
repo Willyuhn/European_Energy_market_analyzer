@@ -26,13 +26,14 @@ def sql(**kwargs):
         except (FileNotFoundError,subprocess.CalledProcessError):
             if attempt:raise
             time.sleep(2)
+PROFILE = {'load'} | {p+str(n).zfill(2) for p in 'BC' for n in (2,3,4,5,6,7,8,16,18,19)}
 def days(start,end,series):
     result=[]
     a=midnight(start)
     while start<end:
         nxt=start+dt.timedelta(days=1)
         i,j=(midnight(start)-a)//900,(midnight(nxt)-a)//900
-        result.append([str(start),midnight(start),{k:v[i:j] for k,v in series.items() if k in ['load','B16','B18','B19'] or k in ['B0'+str(n) for n in range(2,9)]}])
+        result.append([str(start),midnight(start),{k:v[i:j] for k,v in series.items() if k in PROFILE}])
         start=nxt
     return result
 def ingest(c):
@@ -70,7 +71,7 @@ def fetch(job):
         first=today-dt.timedelta(days=3)
         a,b=midnight(first),midnight(today)
         xml=download('A75',a,b,key,zone,timeout=75)
-        series=parse(xml,'A75',a,b,zone)
+        series=parse(xml,'A75',a,b,zone,include_consumption=True)
         if not series:raise ValueError('empty')
         sql(zone=c,days=days(first,today,{f:[v.get(t) for t in range(a,b,900)] for f,v in series.items()}))
         return
@@ -78,8 +79,8 @@ def fetch(job):
     xml=download(k,a,b,key,zone,timeout=75)
     if k=='A68':r=capacity(xml,m,zone)
     else:
-        series=parse(xml,k,a,b,zone)
-        r={f:[v.get(t) for t in range(a,b,900)] for f,v in series.items() if f in ['load','B16','B18','B19'] or f in ['B0'+str(n) for n in range(2,9)]}
+        series=parse(xml,k,a,b,zone,include_consumption=True)
+        r={f:[v.get(t) for t in range(a,b,900)] for f,v in series.items() if f in PROFILE}
     if not r:raise ValueError('empty')
     save(root/f'{c}-{k}-{m}.json',r)
 def pump(work,history,deadline,stats,workers=8,clock=time.monotonic):
