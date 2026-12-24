@@ -79,7 +79,7 @@ def request_gate(pause=0):
         tmp.replace(state)
 
 
-def download(kind, start, end, key, zone=ZONE, fuel=None):
+def download(kind, start, end, key, zone=ZONE, fuel=None, timeout=34):
     stamp = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y%m%d%H%M")
     domain = "in_Domain" if kind in ("A75","A68") else "outBiddingZone_Domain"
     params = {"documentType": kind, "processType": "A33" if kind == "A68" else "A16", domain: zone,
