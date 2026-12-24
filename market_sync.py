@@ -10,7 +10,7 @@ root=account()/'.enerlyzer-preview'/'markets-2025'
 root.mkdir(mode=0o700,parents=True,exist_ok=True)
 node=shutil.which('node') or '/opt/alt/alt-nodejs24/root/usr/bin/node'
 today=dt.datetime.now(BERLIN).date()
-priority=['PL','FR','NL','AT','ES','DK1','DK2','CZ','PT','DE-LU']
+priority=['DE-LU','PL','FR','NL','AT','ES','DK1','DK2','CZ','PT']
 zones=priority+[c for c in ZONES if c not in priority]
 def sql(**kwargs):
     subprocess.run([node,str(Path(__file__).with_name('market_db.js'))],input=json.dumps(kwargs,allow_nan=False),text=True,timeout=40,check=True)
@@ -78,6 +78,7 @@ def run():
     lock=(root/'sync.lock').open('a')
     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:return
+    save(root/'last-run.json',{'started':time.time(),'status':'running'})
     deadline=time.monotonic()+210
     sql(init=True)
     for c in ['DE-LU']+[z for z in zones if z!='DE-LU']:ingest(c)
@@ -111,4 +112,9 @@ def run():
                     print(tag,type(e).__name__,getattr(e,'code',0))
         save(state,history)
         for c in set(j[-1][0] for j,f in futures):ingest(c)
-if __name__=='__main__':run()
+    save(root/'last-run.json',{'finished':time.time(),'status':'ok','pending_at_start':len(tasks)})
+if __name__=='__main__':
+    try:run()
+    except Exception as exc:
+        save(root/'last-run.json',{'failed':time.time(),'error':type(exc).__name__})
+        raise
