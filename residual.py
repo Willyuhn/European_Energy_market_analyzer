@@ -104,7 +104,7 @@ def stamp(s):
     return int(dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp())
 
 
-def parse(xml, kind, start, end, zone=ZONE):
+def parse(xml, kind, start, end, zone=ZONE, include_consumption=False):
     root = ET.fromstring(xml)
     for tag in root.iter():
         tag.tag = tag.tag.split("}")[-1]
@@ -112,9 +112,13 @@ def parse(xml, kind, start, end, zone=ZONE):
     for ts in root.findall(".//TimeSeries"):
         direction = "in" if kind == "A75" else "out"
         area = ts.findtext(direction + "BiddingZone_Domain.mRID")
-        if area != zone:  # excludes storage consumption
-            continue
         code = ts.findtext("MktPSRType/psrType") if kind == "A75" else "load"
+        if area != zone:
+            if not (include_consumption and kind == "A75" and
+                    ts.findtext("outBiddingZone_Domain.mRID") == zone and
+                    code in ("B02","B03","B04","B05","B06","B07","B08","B16","B18","B19")):
+                continue
+            code = "C" + code[1:]
         if not code or ts.findtext("quantity_Measure_Unit.name") != "MAW":
             raise ValueError("unit")
         curve = ts.findtext("curveType", "A01")
