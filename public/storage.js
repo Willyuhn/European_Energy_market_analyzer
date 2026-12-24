@@ -1,6 +1,6 @@
 function fleet(record) {
-  if(!(record?.B16>0 && record.B18>0 && record.B19>0))return null;
-  return {solar:record.B16/1000,wind:(record.B18+record.B19)/1000,
+  if(!(record?.B16>0 && (record.B18??0)>=0 && record.B19>0))return null;
+  return {solar:record.B16/1000,wind:((record.B18??0)+record.B19)/1000,
     storage:Number.isFinite(record.B25)?record.B25/1000:null};
 }
 function simulate(rows, cfg, startGWh=0) {
@@ -329,12 +329,11 @@ function fleetEnvelope(annual,demonstrated){
   const limits={};
   for(let m=1;m<=12;m++){
     const seen=demonstrated?.[m];
-    if(!['B02','B04','B05'].every(k=>Number.isFinite(seen?.[k])&&
-        Number.isFinite(annual?.[2025]?.[k])&&Number.isFinite(annual?.[2026]?.[k])))continue;
+    if(!seen||!annual?.[2025]||!annual?.[2026])continue;
     let installed=0,available=0;
     for(let i=2;i<=8;i++){
       const k='B0'+i,a=annual[2025][k],b=annual[2026][k];
-      if(!Number.isFinite(a)||!Number.isFinite(b))continue;
+      if(!Number.isFinite(a)||!Number.isFinite(b)){if(Number.isFinite(seen[k]))available+=seen[k]/1000;continue;}
       const cap=(a+(b-a)*(m-.5)/12)/1000;
       installed+=cap;
       if(Number.isFinite(seen[k]))available+=Math.min(cap,seen[k]/1000);
