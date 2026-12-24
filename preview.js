@@ -497,8 +497,44 @@ async function syncGap(){
   }catch(e){console.warn('V4 gap deferred',e.code||'validation');return false}
 }
 
+// CLI only. Slots are MW in UTC, indexed from start_utc at 900 seconds.
+// Preserve reported zeros and leave unreported intervals null.
+async function inputStore(){
+ const {zone,year,first,end,updates}=JSON.parse(fs.readFileSync(0,'utf8'));
+ if(!/^[A-Za-z0-9-]{2,32}$/.test(zone)||![2025,2026].includes(year)||
+    !Number.isSafeInteger(first)||!Number.isSafeInteger(end)||end<=first||
+    (end-first)%900||end-first>366*86400)throw Error('bounds');
+ const conn=await require('mysql2/promise').createConnection(databaseOptions());
+ try{
+  await conn.beginTransaction();
+  const [rows]=await conn.execute('SELECT series_code,start_utc,values_mw FROM enerlyzer_gap_inputs_v1 WHERE zone=? AND year_id=? FOR UPDATE',[zone,year]);
+  const result={};
+  for(const row of rows){
+   if(Number(row.start_utc)!==first)throw Error('start');
+   result[row.series_code]=JSON.parse(row.values_mw);
+  }
+  for(const [code,[start,values]] of Object.entries(updates)){
+   const offset=(start-first)/900;
+   if(!['load','B16','B18','B19'].includes(code)||!Number.isInteger(offset)||offset<0||
+     !Array.isArray(values)||offset+values.length>(end-first)/900)throw Error('range');
+   const merged=result[code]??=[];
+   while(merged.length<(end-first)/900)merged.push(null);
+   values.forEach((v,i)=>{
+    if(v===null)return;
+    if(!Number.isFinite(v)||v<0)throw Error('measurement');
+    merged[offset+i]=v;
+   });
+   await conn.execute('INSERT INTO enerlyzer_gap_inputs_v1 (zone,year_id,series_code,start_utc,end_utc,valid_slots,values_mw) VALUES (?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE end_utc=VALUES(end_utc),valid_slots=VALUES(valid_slots),values_mw=VALUES(values_mw)',[zone,year,code,first,first+900*merged.length,merged.filter(v=>v!==null).length,JSON.stringify(merged)]);
+  }
+  await conn.commit();
+  process.stdout.write(JSON.stringify(result));
+ }finally{await conn.end()}
+}
+
 // Hostinger loads the entry point via require(). Only the Node test runner skips binding.
-if (require.main===module&&process.argv[2]==='--publish-gap'){
+if(require.main===module&&process.argv[2]==='--gap-inputs'){
+  inputStore().catch(()=>{process.exitCode=1});
+}else if (require.main===module&&process.argv[2]==='--publish-gap'){
   syncGap().then(ok=>{process.exitCode=ok?0:1});
 }else if (!process.env.NODE_TEST_CONTEXT) {
   createPreview().listen(Number(process.env.PORT || 8080), "0.0.0.0", async () => {
