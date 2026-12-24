@@ -586,7 +586,8 @@ function scenario(slots,cfg,market){
   });
   return {...marketDispatch(profile,slots,cfg.power,cfg.capacity,cfg.eff/100,market),solar,wind};
 }
-function scenarioWindow(slots,cfg,market,start,end){
+function scenarioWindow(slots,cfg,market,start,end,isolated=false){
+  if(isolated){slots=slots.slice(start,end);start=0;end=slots.length}
   const result=scenario(slots,cfg,market);
   delete result.soc;
   for(const key of Object.keys(result))result[key]=result[key].slice(start,end);
@@ -601,7 +602,7 @@ if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope){
       market=calibrateMarket(slots,data.annual,data.demonstrated);
       return;
     }
-    const result=scenarioWindow(slots,data.cfg,market,data.start,data.end);
+    const result=scenarioWindow(slots,data.cfg,market,data.start,data.end,data.isolated);
     self.postMessage(result,Object.values(result).filter(ArrayBuffer.isView).map(a=>a.buffer));
   };
 }
