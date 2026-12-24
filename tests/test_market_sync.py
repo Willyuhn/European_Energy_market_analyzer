@@ -44,3 +44,24 @@ class Scheduler(unittest.TestCase):
    self.assertEqual(payload['days'][0][2]['B04'][0],10)
    self.assertEqual(sum(len(s['load']) for _,_,s in payload['days']),35040)
    self.assertEqual(set(len(s['load']) for _,_,s in payload['days']),{92,96,100})
+ def test_old_cache_with_gaps(self):
+  m=self.m
+  m.save(m.root/'PL-A75-1.json',{'B04':[1,None]})
+  self.assertTrue(m.recheck('PL',1,{}))
+  self.assertFalse(m.recheck('PL',1,{'PL-sides-1':{'done':'2026-12-24'}}))
+  self.assertFalse(m.recheck('PL',2,{}))
+ def test_repair_a03_withdrawal(self):
+  m=self.m
+  m.save(m.root/'BE-A75-1.json',{'B18':[10,None]+[None]*2974})
+  xml=f"""<Document><TimeSeries><outBiddingZone_Domain.mRID>{m.ZONES['BE']}</outBiddingZone_Domain.mRID>
+  <quantity_Measure_Unit.name>MAW</quantity_Measure_Unit.name><curveType>A03</curveType>
+  <MktPSRType><psrType>B18</psrType></MktPSRType><Period><timeInterval>
+  <start>2024-12-31T23:00Z</start><end>2025-01-01T00:00Z</end></timeInterval>
+  <resolution>PT15M</resolution><Point><position>1</position><quantity>2</quantity></Point>
+  <Point><position>3</position><quantity>4</quantity></Point></Period></TimeSeries></Document>"""
+  with patch.object(m,'key','test',create=True),patch.object(m,'download',return_value=xml),patch.object(m,'sql') as sql:
+   m.fetch(('BE','sides',1))
+   m.ingest('BE')
+   day=sql.call_args.kwargs['days'][0][2]
+   self.assertEqual(day['B18'][:2],[10,None])
+   self.assertEqual(day['C18'][:5],[2,2,4,4,None])
