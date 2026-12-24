@@ -74,7 +74,9 @@ async function main(c,job){
  if(!job.build)return;
  const [caps]=await c.execute('SELECT * FROM enerlyzer_fleet_v1 WHERE zone=?',[zone]);
  const fleet=Object.fromEntries(caps.map(r=>[r.year_id,JSON.parse(r.mw)]));
- if(![2025,2026].every(y=>fleet[y]?.B16>0&&fleet[y]?.B19>0))return;
+ // Measured generation and prices suffice for battery dispatch.
+ // Missing nameplate data only disables scaling the renewable fleet.
+ for(const year of [2025,2026])fleet[year]??={};
  const [raw]=await c.execute("SELECT * FROM enerlyzer_generation_v1 WHERE zone=? AND day_date BETWEEN '2025-01-01' AND '2025-12-31' ORDER BY day_date",[zone]);
  const [prices]=await c.execute("SELECT `DateTime(UTC)` dt,`Price[Currency/MWh]` price,ResolutionCode res FROM energy_prices WHERE AreaDisplayName=? AND `Sequence`='1' AND `DateTime(UTC)` >= '2024-12-31 23:00:00' AND `DateTime(UTC)` < '2025-12-31 23:00:00'",[zone]);
  const {start,values}=priceGrid(prices);
