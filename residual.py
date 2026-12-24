@@ -90,7 +90,7 @@ def download(kind, start, end, key, zone=ZONE, fuel=None, timeout=34):
     opener = urllib.request.build_opener(NoRedirect())
     request_gate()
     try:
-        with opener.open(url, timeout=34) as response:
+        with opener.open(url, timeout=timeout) as response:
             return response.read(12_000_000)
     except urllib.error.HTTPError as error:
         if error.code == 429:
