@@ -57,7 +57,7 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 </style></head>
 <body><nav><a href="/#dashboard"><b>enerlyzer</b></a><a href="/#dashboard">← Solar dashboard</a></nav>
 <main><header><div><div class="tag">European electricity markets</div><h1>Residual load &amp; BESS</h1></div>
-<div class="line"><label>Bidding zone <select id="marketZone"><option value="DE-LU">DE-LU</option></select></label><label>Data year <select id="year"><option>2025</option></select></label>
+<div class="line"><label>Bidding zone <select id="marketZone"><option value="DE-LU">DE-LU</option></select></label><label>Data year <select id="year"><option>2025</option><option>2026</option></select></label>
 <label>Month <select id="month"><option value="all">Full year</option><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select></label></div></header>
 <p id="status" role="status">Loading ENTSO-E…</p>
 <p id="shortage" class="warn" hidden></p>
@@ -84,7 +84,7 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 </div></aside>
 <div id="peakView">
 <section class="box" id="backupPanel" hidden>
-<div class="line"><h2>Backup capacity requirement by month</h2><span class="tag">2025</span></div>
+<div class="line"><h2>Backup capacity requirement by month</h2><span class="tag" id="periodLabel">2025</span></div>
 <div class="plot"><canvas id="backupChart" role="img" aria-label="Monthly peak fossil output before and after system optimization in gigawatts"></canvas></div>
 </section>
 <section class="box" id="timePanel" hidden>
@@ -110,8 +110,8 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 </section>
 </div></div>
 <details id="peakNotes" class="box"><summary>Data &amp; method</summary>
-<p>ENTSO-E A65 load minus A75 wind and solar. ENTSO-E A68 totals for the selected zone on 1 January 2026 represent end-2025. January–November use linear interpolation between 1 January 2025 and 1 January 2026 in equal monthly steps. B25 storage power is a proxy for BESS. The slider starts at zero when storage capacity is unreported. Energy assumes 2 h initially. Wind combines onshore and offshore. Unchanged solar and wind controls keep measured output. A changed total applies to all months. Each quarter-hour uses that month’s measured output divided by estimated month-end capacity, multiplied by the selected GW. The selected battery fleet is simulated once against demand minus solar and wind. All scenarios use the same local 2025 quarter-hours.</p>
-<p>Prices start at the observed day-ahead price. A monotone curve fitted to 2025 prices and residual load (3 GW bins, monthly adjustments) reprices changes in solar, wind and battery dispatch. Exceptional price discounts fade with higher demand and premia with lower demand over 6 GW. The curve is flat beyond its observed range.</p>
+<p>ENTSO-E A65 load minus A75 wind and solar. ENTSO-E A68 totals for the selected zone on 1 January 2026 represent end-2025. January–November use linear interpolation between 1 January 2025 and 1 January 2026 in equal monthly steps. B25 storage power is a proxy for BESS. The slider starts at zero when storage capacity is unreported. Energy assumes 2 h initially. Wind combines onshore and offshore. Unchanged solar and wind controls keep measured output. A changed total applies to all months. Each quarter-hour uses that month’s measured output divided by estimated month-end capacity, multiplied by the selected GW. The selected battery fleet is simulated once against demand minus solar and wind. For 2026, capacity uses the 1 January 2026 snapshot. Each scenario uses observations from the selected year.</p>
+<p>Prices start at the observed day-ahead price. A monotone curve fitted to the selected year’s prices and residual load (3 GW bins, monthly adjustments) reprices changes in solar, wind and battery dispatch. Exceptional price discounts fade with higher demand and premia with lower demand over 6 GW. The curve is flat beyond its observed range.</p>
 <p>Additional fossil generation is limited by the sum of monthly maximum output per fuel (A75 B02–B08), capped per fuel by interpolated installed capacity (A68) where available. This estimates available power. Actual generation remains feasible. The model subtracts the drop in residual demand after BESS from observed fossil output, down to zero. Rising demand uses any original wind and solar surplus before adding fossil generation. Other supply and net trade balance the rest. Excess supply can spill. A shortfall means the scenario needs another source.</p>
 <p>Each morning a seven-day trading heuristic matches purchases to later positive-price sales and can defer sales for higher prices. Only the first day is committed. The battery starts empty at the start of the available run. In a complete year it carries energy across months. Both charging after losses and delivery are limited to one usable capacity per local day. The look-ahead uses historical data and ends with the run.</p>
 <p>Charging may use fossil headroom within daily pre-storage fossil and residual peaks. Discharge is limited to positive residual demand. For incomplete years, each available month runs independently. Zoom changes the graph only.</p>
@@ -119,7 +119,7 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <p id="calibration"></p>
 </details></div>
 </main>
-<script src="/storage.js?v=markets1"></script>
+<script src="/storage.js?v=markets26"></script>
 <script>
 const el=id=>document.getElementById(id);
 const formatter=new Intl.NumberFormat('en-GB',{maximumFractionDigits:1});
@@ -144,7 +144,7 @@ function setFleet(){
   const m=el('month').value==='all'?12:+el('month').value;
   if(!startFleet||!endFleet)return;
   const value=k=>+gw(m===12?endFleet[k]:startFleet[k]+(endFleet[k]-startFleet[k])*m/12);
-  baseline={solar:value('solar'),wind:value('wind'),power:value('storage'),estimated:m!==12};
+  baseline={solar:value('solar'),wind:value('wind'),power:value('storage'),estimated:dataYear===2025&&m!==12};
   baseline.capacity=+gw(2*baseline.power);
   for(const key of ['solar','wind','power','capacity'])el(key).value=String(baseline[key]);
 }
@@ -190,7 +190,7 @@ function plotYear(r){
 }
 let backupChart;
 function openBackupMonth(index){
-  if(el('month').value!=='all'||!Number.isInteger(index)||index<0||index>=12)return;
+  if(el('month').options?.[index+1]?.disabled||el('month').value!=='all'||!Number.isInteger(index)||index<0||index>=12)return;
   // Keep the annual battery and any fixed generation targets. Untouched
   // renewables follow the measured fleet in the selected month.
   const keep={power:el('power').value,capacity:el('capacity').value};
@@ -297,7 +297,7 @@ function setupDispatch(annual,demonstrated){
   if(v.n)el('calibration').textContent='Price fit · days 15–21 withheld each month · mean absolute error '+gw(v.mae)+' €/MWh vs '+gw(v.reference)+' €/MWh for monthly means.';
   if(typeof Worker==='undefined')return;
   try{
-    worker=new Worker('/storage.js?v=markets1');
+    worker=new Worker('/storage.js?v=markets26');
     worker.onmessage=({data})=>{
       const job=active;active=null;
       if(queued){const next=queued;queued=null;startJob(next)}
@@ -416,7 +416,10 @@ function present(r,rows,period,full){
   const deficit=Math.max(...r.shortfall);
   el('shortage').hidden=deficit<.005;
   if(deficit>=.005)el('shortage').textContent='Supply shortfall up to '+gw(deficit)+' GW with fixed net imports. Fossil output is capacity-limited.';
-  const periodName=full?'2025':'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[rows[0].month-1]+' 2025';
+  const periodName=(full?'':'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[rows[0].month-1]+' ')+dataYear+
+    (full&&partial?' · '+monthCount+' of 12 months':'')+
+    (through&&through.slice(5)!=='12-31'&&((full&&rows.at(-1).month===+through.slice(5,7))||rows[0].month===+through.slice(5,7))?' · through '+through.slice(8)+' '+monthNames[+through.slice(5,7)-1]:'');
+  el('periodLabel').textContent=periodName;
   status('ENTSO-E · '+zone+' · '+periodName);
   el('timePanel').hidden=full;
   el('backupPanel').hidden=!full;
@@ -424,42 +427,57 @@ function present(r,rows,period,full){
   else drawTimeline(period,periodName);
   renderFossil(rows,r,periodName);
 }
-let zone='DE-LU',partial=false;
+let zone='DE-LU',partial=false,through='',monthCount=12;
+const monthNames='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
 const periods=new Map();
 async function loadYear(){
   let profile;
+  const query='?year='+dataYear;
+  el('year').value=String(dataYear);
+  const open=(code,year)=>{location.href='/residual?zone='+encodeURIComponent(code)+'&year='+year+'&month='+el('month').value};
+  el('year').onchange=()=>open(zone,el('year').value);
   try{
-    const list=await fetch('/api/simulation').then(r=>r.ok?r.json():null);
+    const list=await fetch('/api/simulation'+query).then(r=>r.ok?r.json():null);
     if(Array.isArray(list)&&list.length){
       const select=el('marketZone');
       select.innerHTML='';
       for(const row of list)select.add(new Option(row.zone,row.zone));
+      select.onchange=()=>open(select.value,dataYear);
+      if(link.has('zone')&&!list.some(r=>r.zone===link.get('zone'))){
+        select.selectedIndex=-1;
+        zone=link.get('zone');
+        return status('Simulation unavailable for this zone in '+dataYear+'. Select another zone or year.',true);
+      }
       const selected=list.find(r=>r.zone===link.get('zone'))||list.find(r=>r.zone==='DE-LU')||list[0];
       zone=select.value=selected.zone;
       const available=selected.months,period=el('month');
-      partial=available.length!==12;
-      for(const option of period.options)option.disabled=option.value==='all'?partial:!available.includes(+option.value);
-      if(period.value==='all'?partial:!available.includes(+period.value))period.value=partial?String(available[0]):'all';
-      select.onchange=()=>{location.href='/residual?zone='+encodeURIComponent(select.value)+'&month='+period.value};
-      profile=await fetch('/api/simulation?zone='+encodeURIComponent(zone));
+      monthCount=available.length;
+      partial=monthCount!==12;
+      period.options[0].textContent=partial?'Available months ('+monthCount+')':dataYear===2026?'Year to date':'Full year';
+      for(const option of period.options)option.disabled=option.value!=='all'&&!available.includes(+option.value);
+      if(period.value!=='all'&&!available.includes(+period.value))period.value='all';
+      profile=await fetch('/api/simulation'+query+'&zone='+encodeURIComponent(zone));
       if(!profile.ok)throw Error();
     }
   }catch{
-    if(zone!=='DE-LU'||(link.has('zone')&&link.get('zone')!=='DE-LU'))return status('Market data unavailable. Please reload.',true);
+    if(dataYear!==2025||zone!=='DE-LU'||(link.has('zone')&&link.get('zone')!=='DE-LU'))return status('Market data unavailable. Please reload.',true);
     profile=null;
   }
   try{
+    if(!profile&&dataYear!==2025)return status('No simulation data for this year.',true);
     const response=profile||await fetch('/api/operating-year?prices=1');
     if(response.status===202){
       status('Preparing 2025 data…');
       setTimeout(loadYear,30000);return;
     }
     const input=await response.json();
-    if(!response.ok||input.year!==2025||input.rows?.length!==35040||!Number.isFinite(input.start))throw Error();
+    if(!response.ok||input.year!==dataYear||input.rows?.length!==35040||!Number.isFinite(input.start))throw Error();
     if(input.prices?.length!==35040||!input.prices.some(Number.isFinite)){
       status('Day-ahead prices unavailable. Please reload later.',true);return;
     }
-    const annual=input.annual||await fetch('/api/capacity').then(r=>r.ok?r.json():null).catch(()=>null);
+    through=input.through||'';
+    const sourceFleet=input.annual||await fetch('/api/capacity').then(r=>r.ok?r.json():null).catch(()=>null);
+    const annual=dataYear===2026?{2025:sourceFleet?.[2026]||{},2026:sourceFleet?.[2026]||{}}:sourceFleet;
     startFleet=fleet(annual?.[2025]);
     endFleet=fleet(annual?.[2026]);
     const measuredOnly=!startFleet||!endFleet;
@@ -481,6 +499,11 @@ async function loadYear(){
       el('power').value='364.41';el('capacity').value='3834.75';
     }
     const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',month:'2-digit',day:'2-digit'});
+    if(through){
+      const last=Date.parse(through+'T00:00:00Z')+86400000;
+      const n=(last-Date.UTC(dataYear,0,1))/900000;
+      if(n>0&&n<=35040)input.rows.length=n;
+    }
     data=yearRows(input.rows);
     for(let i=0;i<data.length;i+=4){
       const [day,month]=local.format((input.start+i*900)*1000).split('/').map(Number);
@@ -503,7 +526,7 @@ async function loadYear(){
       peakRows=null;return status('Fossil fleet data unavailable. Please reload later.',true);
     }
     render();
-  }catch{status('2025 observations or charts unavailable. Please reload.',true)}
+  }catch{status(dataYear+' observations or charts unavailable. Please reload.',true)}
 }
 
 function render(){
@@ -539,6 +562,7 @@ function render(){
   renderPeak(cfg,rows,period,full);
 }
 const link=new URLSearchParams(location.search);
+const dataYear=link.get('year')==='2026'?2026:2025;
 if(/^(?:[1-9]|1[0-2])$/.test(link.get('month')))el('month').value=link.get('month');
 el('month').onchange=()=>{setFleet();render()};
 loadYear();

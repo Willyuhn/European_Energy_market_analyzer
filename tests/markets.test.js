@@ -50,3 +50,31 @@ test('zonal A75 output supports battery trading without A68 nameplate data',()=>
  assert.ok(result.net.some((x,i)=>x<rows[i].residual));
  assert.ok(result.fossil.every(Number.isFinite));
 });
+test('simulation cache separates 2025 and 2026 and rejects other years',async t=>{
+ const app=server(fetch,null,server.simReader(async (zone,year)=>zlib.gzipSync(JSON.stringify({zone,year}))));
+ await new Promise(resolve=>app.listen(0,'127.0.0.1',resolve));
+ t.after(()=>app.close());
+ const url='http://127.0.0.1:'+app.address().port+'/api/simulation?zone=DE-LU';
+ for(const year of [2026,2025,2026]){
+  assert.deepEqual(await (await fetch(url+'&year='+year)).json(),{year,zone:'DE-LU'});
+ }
+ assert.equal((await fetch(url+'&year=2027')).status,400);
+ assert.equal((await fetch(url+'&year=2026&year=2025')).status,400);
+});
+test('preview distinguishes unreported solar, partial coverage and actual zero',()=>{
+ const record=(zone,n,gap)=>({zone,payload:JSON.stringify({through:'2026-12-24',preview:[{n,expected:100,gap}]})});
+ const view=server.withCoverage({codes:['DE-LU'],values:[100],last:'12-24'},[record('DE-LU',100,100),record('BE',99,0),record('DK1',80,70),record('NO4',0,null)],'all','all');
+ assert.deepEqual(view.codes,['DE-LU','BE']);
+ assert.deepEqual(view.values,[100,0]);
+ assert.equal(view.coverage.length,4);
+ assert.equal(view.coverage[3].gap,null);
+});
+test('partial year BESS dispatch matches month drilldown across a missing month',()=>{
+ const slots=[1,3].flatMap(month=>Array.from({length:96},(_,i)=>({month,day:1,residual:i<48?-2:8,solar:3,wind:2,fossil:6,price:i<48?-5:100})));
+ const cfg={solar:0,wind:0,historical:{solar:0,wind:0},power:1,capacity:4,eff:92};
+ const market={limits:{1:{available:10},3:{available:10}},curve:v=>v};
+ const yearly=scenarioWindow(slots,cfg,market,0,192,true);
+ const march=scenarioWindow(slots,cfg,market,96,192,true);
+ assert.deepEqual(yearly.net.slice(96),march.net);
+ assert.ok(yearly.fossil.every(Number.isFinite));
+});

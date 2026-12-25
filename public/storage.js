@@ -587,7 +587,21 @@ function scenario(slots,cfg,market){
   return {...marketDispatch(profile,slots,cfg.power,cfg.capacity,cfg.eff/100,market),solar,wind};
 }
 function scenarioWindow(slots,cfg,market,start,end,isolated=false){
-  if(isolated){slots=slots.slice(start,end);start=0;end=slots.length}
+  if(isolated){
+    const output={};
+    // Partial-year comparisons use the same independent monthly runs as the drill-down.
+    for(let i=start;i<end;){
+      let j=i+1;
+      while(j<end&&slots[j].month===slots[i].month)j++;
+      const part=scenario(slots.slice(i,j),cfg,market);
+      for(const [key,values] of Object.entries(part)){
+        if(key==='soc')continue;
+        (output[key]??=new Float64Array(end-start)).set(values,i-start);
+      }
+      i=j;
+    }
+    return output;
+  }
   const result=scenario(slots,cfg,market);
   delete result.soc;
   for(const key of Object.keys(result))result[key]=result[key].slice(start,end);

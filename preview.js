@@ -213,6 +213,26 @@ function prepareYear(){
 }
 
 // Exactly one indexed row per selection, shared by simultaneous visitors.
+function withCoverage(data,records,month,zone){
+  const m=month==='all'?0:Number(month);
+  const items=records.map(r=>({zone:r.zone,...JSON.parse(r.payload)}));
+  if(!items.length)return data;
+  if(zone!=='all'){
+    if(m===0){
+      const p=items[0].preview;
+      data.values=data.values.map((x,i)=>x??(p[i+1].n&&p[i+1].n>=.99*p[i+1].expected?p[i+1].gap:null));
+    }
+    return data;
+  }
+  const scores=new Map(data.codes.map((z,i)=>[z,data.values[i]]));
+  const coverage=items.map(({zone,through,preview})=>{
+    const row=preview[m];
+    if(row.n&&row.n>=.99*row.expected&&!scores.has(zone)&&(!data.last||through.slice(5)>=data.last))scores.set(zone,row.gap);
+    return {zone,...row,through};
+  });
+  const ranked=[...scores].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
+  return {...data,codes:ranked.map(x=>x[0]),values:ranked.map(x=>x[1]),coverage};
+}
 function chartReader(){
   let pool;
   const memo=new Map();
@@ -223,9 +243,14 @@ function chartReader(){
     if(!pool)pool=require('mysql2/promise').createPool({...databaseOptions(),
       connectionLimit:3,maxIdle:1,idleTimeout:30000,queueLimit:50});
     const data=pool.execute({sql:'SELECT payload FROM enerlyzer_gap_charts_v1 WHERE year_id=? AND month_id=? AND zone=?',timeout:8000},
-      [+year,month==='all'?0:+month,zone]).then(([rows])=>{
+      [+year,month==='all'?0:+month,zone]).then(async ([rows])=>{
         if(!rows.length){memo.delete(key);return null}
-        return JSON.parse(rows[0].payload);
+        const result=JSON.parse(rows[0].payload);
+        if(zone!=='all'&&month!=='all')return result;
+        try{
+          const [coverage]=await pool.execute("SELECT zone,payload FROM enerlyzer_zone_preview_v1 WHERE year_id=? AND (?='all' OR zone=?) ORDER BY zone",[+year,zone,zone]);
+          return withCoverage(result,coverage,month,zone);
+        }catch(e){if(e.code!=='ER_NO_SUCH_TABLE')throw e;return result}
       }).catch(e=>{memo.delete(key);throw e});
     memo.set(key,{data,until:Date.now()+60000});
     return data;
@@ -263,27 +288,28 @@ function prepareComparison(){
 
 function simReader(read){
   const cache=new Map();
-  return async code=>{
-    const current=cache.get(code);
+  return async (code,year=2025)=>{
+    const key=year+'/'+(code||'');
+    const current=cache.get(key);
     if(current&&current.until>Date.now())return current.promise;
     if(cache.size>=48)cache.delete(cache.keys().next().value);
     const item={until:Date.now()+120000};
-    item.promise=read(code).then(result=>{
-      if(!result)cache.delete(code);
+    item.promise=read(code,year).then(result=>{
+      if(!result)cache.delete(key);
       return result;
-    }).catch(e=>{cache.delete(code);throw e});
-    cache.set(code,item);
+    }).catch(e=>{cache.delete(key);throw e});
+    cache.set(key,item);
     return item.promise;
   };
 }
 let simPool;
-const simulation=simReader(async zone=>{
+const simulation=simReader(async (zone,year)=>{
   simPool??=require('mysql2/promise').createPool({...databaseOptions(),connectionLimit:3,queueLimit:50,maxIdle:1,idleTimeout:30000});
   if(!zone){
-    const [rows]=await simPool.query('SELECT zone,months FROM enerlyzer_sim_v1 WHERE year_id=2025 ORDER BY zone');
+    const [rows]=await simPool.query('SELECT zone,months FROM enerlyzer_sim_v1 WHERE year_id=? ORDER BY zone',[year]);
     return Buffer.from(JSON.stringify(rows.map(r=>({zone:r.zone,months:r.months.split(',').map(Number)}))));
   }
-  const [rows]=await simPool.execute('SELECT payload FROM enerlyzer_sim_v1 WHERE zone=? AND year_id=2025',[zone]);
+  const [rows]=await simPool.execute('SELECT payload FROM enerlyzer_sim_v1 WHERE zone=? AND year_id=?',[zone,year]);
   return rows[0]?.payload;
 });
 
@@ -314,8 +340,9 @@ function createPreview(request = fetch, getBars = chartReader(), getSim = simula
       }
       if(url.pathname==='/api/simulation'){
         const zone=url.searchParams.get('zone');
-        if(url.searchParams.size!==(zone===null?0:1)||zone!==null&&(!/^[A-Za-z0-9-]{2,32}$/.test(zone)||!page.includes('value="'+zone+'"')))return res.writeHead(400).end();
-        const data=await getSim(zone);
+        const year=url.searchParams.get('year')??'2025';
+        if(!['2025','2026'].includes(year)||url.searchParams.size!==(zone===null?0:1)+Number(url.searchParams.has('year'))||zone!==null&&(!/^[A-Za-z0-9-]{2,32}$/.test(zone)||!page.includes('value="'+zone+'"')))return res.writeHead(400).end();
+        const data=await getSim(zone,+year);
         if(!data)return res.writeHead(404).end();
         const headers={'Content-Type':'application/json','Cache-Control':'public, max-age=120','Vary':'Accept-Encoding'};
         if(zone&&/\bgzip\b/.test(req.headers['accept-encoding']||''))headers['Content-Encoding']='gzip';
@@ -594,3 +621,5 @@ module.exports.simReader=simReader;
 module.exports.priceGrid=priceGrid;
 
 module.exports.gapPeriods=gapPeriods;
+
+module.exports.withCoverage=withCoverage;

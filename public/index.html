@@ -81,6 +81,13 @@
       .formula{background:#0d1117;border:1px solid var(--line);padding:14px;border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;color:var(--cyan);margin:12px 0;overflow-x:auto}
       .gapTitle{display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap}
       .gapTitle a{color:var(--cyan);text-decoration:none}
+      #zonePreview{margin-top:8px;font-size:12px;color:#bdcbe0}
+      #zonePreview summary{color:var(--cyan);cursor:pointer}
+      #zonePreview div{overflow:auto;max-height:300px}
+      #zonePreview table{width:100%;font-size:12px;font-variant-numeric:tabular-nums}
+      #zonePreview td,#zonePreview th{padding:6px;text-align:right;white-space:nowrap}
+      #zonePreview :is(th,td):first-child{text-align:left}
+      #zonePreview a{color:var(--cyan)}
       .gapTitle a:hover{text-decoration:underline}
     </style>
   </head>
@@ -195,6 +202,8 @@
           <div class="chart">
             <div class="ct gapTitle"><span>Residual load gap (GWh) <span id="gapCoverage"></span></span><a id="gapOpen" href="/residual">BESS simulator ↗</a></div>
             <div class="canvasWrap"><canvas id="c4" role="img" aria-label="Positive demand after wind and solar in gigawatt-hours"></canvas></div>
+            <details id="zonePreview" hidden><summary id="previewCaption"></summary>
+            <div><table><thead><tr><th>Zone</th><th>Gap (GWh)</th><th>Coverage</th><th>Missing series</th></tr></thead><tbody id="previewRows"></tbody></table></div></details>
           </div>
           <div class="chart"><div class="ct">Capture rate (%)</div><div class="canvasWrap"><canvas id="c5"></canvas></div></div>
           <div class="chart"><div class="ct">Solar @ neg price (%)</div><div class="canvasWrap"><canvas id="c6"></canvas></div></div>
@@ -630,14 +639,17 @@
         const attempt=++gapRequest;
         gapCheckedAt=Date.now();
         const note=$("gapCoverage"),link=$("gapOpen");
-        link.href="/residual";
+        const simUrl='/api/simulation?year='+year;
+        const target=(code,m)=>'/residual?year='+year+'&zone='+encodeURIComponent(code)+'&month='+m;
+        link.href="/residual?year="+year;
+        if(!refresh)$("zonePreview").hidden=true;
         link.textContent="BESS simulator ↗";
-        if(year==2025&&zone!=="all"){
-          fetchJson('/api/simulation').then(list=>{
+        if([2025,2026].includes(+year)&&zone!=="all"){
+          fetchJson(simUrl).then(list=>{
             if(requestId!==updateId||!Array.isArray(list))return;
             const entry=list.find(r=>r.zone===zone);
             if(!entry||month!=="all"&&!entry.months.includes(+month))return;
-            link.href="/residual?zone="+encodeURIComponent(zone)+"&month="+month;
+            link.href=target(zone,month);
             link.textContent=zone+" · BESS simulator ↗";
           }).catch(()=>{});
         }
@@ -658,8 +670,34 @@
           const partial=last&&(month==="all"?last!=="12-31":+last.slice(3)<new Date(+year,+month,0).getDate());
           const until=partial?" · to "+Number(last.slice(3))+" "+MONTHS[+last.slice(0,2)-1]:"";
           note.textContent=any?(codes?" · "+codes.length+(codes.length===1?" zone":" zones"):"")+until:"No matching data";
+          if(codes&&data.coverage?.length){
+            const table=$('previewRows'),summary=$('previewCaption');
+            const markets=await fetchJson(simUrl).catch(()=>[]);
+            if(requestId!==updateId||attempt!==gapRequest)return;
+            const score=new Map(codes.map((z,i)=>[z,values[i]]));
+            const total=data.coverage.length;
+            note.textContent=' · '+codes.length+'/'+total+' zones'+until;
+            summary.textContent='View all '+total+' zones · '+(total-codes.length)+' with incomplete data';
+            table.replaceChildren();
+            for(const p of data.coverage){
+              const tr=table.insertRow();
+              const cell=tr.insertCell();
+              const available=Array.isArray(markets)&&markets.some(x=>x.zone===p.zone&&(month==='all'||x.months.includes(+month)));
+              const name=document.createElement(available?'a':'span');
+              if(available)name.href=target(p.zone,month);
+              name.textContent=zoneName(p.zone)+(available?' ↗':'');
+              cell.appendChild(name);
+              const value=score.get(p.zone)??p.gap;
+              tr.insertCell().textContent=Number.isFinite(value)?value.toLocaleString('en-GB')+(score.has(p.zone)?'':' · partial'):'—';
+              tr.insertCell().textContent=p.expected?(100*p.n/p.expected).toFixed(1)+'%':'—';
+              const missing=['load','solar','wind'].filter(k=>!p[k]);
+              tr.insertCell().textContent=missing.join(', ')||(p.n<p.expected?'Intervals':'—');
+            }
+            $('zonePreview').hidden=false;
+          }
           if(any){
-            upsertChart(3,labels,values);
+            const missing=codes&&data.coverage?data.coverage.filter(p=>!codes.includes(p.zone)):[];
+            upsertChart(3,labels.concat(missing.map(p=>p.zone+' · —')),values.concat(missing.map(()=>null)));
             const canvas=$("c4"),chart=charts[3];
             if(codes||month==="all"){
               canvas.style.cursor="pointer";
@@ -668,11 +706,11 @@
                 if(!hit||!Number.isFinite(values[hit.index]))return;
                 const code=codes?codes[hit.index]:zone;
                 const m=codes?month:hit.index+1;
-                if(year==2025){
-                  const list=await fetchJson('/api/simulation').catch(()=>[]);
+                if([2025,2026].includes(+year)){
+                  const list=await fetchJson(simUrl).catch(()=>[]);
                   if(requestId!==updateId)return;
                   if(Array.isArray(list)&&list.some(z=>z.zone===code&&(m==="all"||z.months.includes(+m)))){
-                    location.href="/residual?zone="+encodeURIComponent(code)+"&month="+m;return;
+                    location.href=target(code,m);return;
                   }
                 }
                 $("zone").value=code;$("month").value=String(m);

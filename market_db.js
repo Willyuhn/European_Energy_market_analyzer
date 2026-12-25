@@ -19,8 +19,8 @@ function databaseOptions(){
     database:db.NAME||'energy_market',dateStrings:true,timezone:'Z',connectTimeout:10000
   };
 }
-function priceGrid(rows){
-  const start=Date.UTC(2024,11,31,23);
+function priceGrid(rows,year=2025){
+  const start=Date.UTC(year-1,11,31,23);
   const values=Array(35040).fill(null),width=new Uint8Array(35040);
   for(const {dt,price,res} of rows){
     if(price==null||String(price).trim()===''||!Number.isFinite(Number(price)))continue;
@@ -43,6 +43,7 @@ function injection(s,k,i){
 }
 async function main(c,job){
  if(job.init){
+  await c.query('CREATE TABLE IF NOT EXISTS enerlyzer_zone_preview_v1(year_id SMALLINT,zone VARCHAR(32),payload TEXT NOT NULL,PRIMARY KEY(year_id,zone)) ENGINE=InnoDB');
   await c.query('CREATE TABLE IF NOT EXISTS enerlyzer_generation_v1(zone VARCHAR(32),day_date DATE,series_code VARCHAR(8),start_utc BIGINT NOT NULL,mw TEXT NOT NULL,valid_slots SMALLINT NOT NULL,PRIMARY KEY(zone,day_date,series_code)) ENGINE=InnoDB');
   await c.query('CREATE TABLE IF NOT EXISTS enerlyzer_sim_v1(zone VARCHAR(32),year_id SMALLINT,months VARCHAR(64) NOT NULL,payload MEDIUMBLOB NOT NULL,updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,PRIMARY KEY(zone,year_id)) ENGINE=InnoDB');
   await c.query('CREATE TABLE IF NOT EXISTS enerlyzer_fleet_v1(zone VARCHAR(32),year_id SMALLINT,mw TEXT NOT NULL,PRIMARY KEY(zone,year_id)) ENGINE=InnoDB');
@@ -77,9 +78,19 @@ async function main(c,job){
  // Measured generation and prices suffice for battery dispatch.
  // Missing nameplate data only disables scaling the renewable fleet.
  for(const year of [2025,2026])fleet[year]??={};
- const [raw]=await c.execute("SELECT * FROM enerlyzer_generation_v1 WHERE zone=? AND day_date BETWEEN '2025-01-01' AND '2025-12-31' ORDER BY day_date",[zone]);
- const [prices]=await c.execute("SELECT `DateTime(UTC)` dt,`Price[Currency/MWh]` price,ResolutionCode res FROM energy_prices WHERE AreaDisplayName=? AND `Sequence`='1' AND `DateTime(UTC)` >= '2024-12-31 23:00:00' AND `DateTime(UTC)` < '2025-12-31 23:00:00'",[zone]);
- const {start,values}=priceGrid(prices);
+ const year=job.year??2025;
+ if(![2025,2026].includes(year))throw Error('year');
+ const cutoff=job.cutoff??35040;
+ const [raw]=await c.execute('SELECT * FROM enerlyzer_generation_v1 WHERE zone=? AND day_date BETWEEN ? AND ? ORDER BY day_date',[zone,year+'-01-01',year+'-12-31']);
+ const [prices]=await c.execute("SELECT `DateTime(UTC)` dt,`Price[Currency/MWh]` price,ResolutionCode res FROM energy_prices WHERE AreaDisplayName=? AND `Sequence`='1' AND `DateTime(UTC)` >= ? AND `DateTime(UTC)` < ?",[zone,(year-1)+'-12-31 23:00:00',year+'-12-31 23:00:00']);
+ const {start,values}=priceGrid(prices,year);
+ const [extra]=await c.execute('SELECT start_utc,eur_mwh FROM enerlyzer_a44_v1 WHERE zone=? AND start_utc>=? AND start_utc<?',[zone,start,start+35040*900]);
+ for(const r of extra){
+  const offset=(Number(r.start_utc)-start)/900;
+  if(!Number.isInteger(offset))throw Error('price alignment');
+  JSON.parse(r.eur_mwh).forEach((v,i)=>{if(i+offset<cutoff&&Number.isFinite(v))values[i+offset]??=v});
+ }
+ const preview=Array.from({length:13},()=>({load:0,solar:0,wind:0,gap:0,n:0,expected:0}));
  const data=new Map(),types={},seen={},months=[],rows=Array.from({length:35040},()=>[null,null,null,null,null]);
  for(const r of raw){
   const m=+r.day_date.slice(5,7),k=r.series_code;
@@ -88,9 +99,12 @@ async function main(c,job){
   if(/^[BC]0[2-8]$/.test(k)&&r.valid_slots>0)(types[m]??=new Set()).add('B'+k.slice(1));
  }
  for(let m=1;m<=12;m++){
-  const fuels=[...(types[m]||[])],offshore=fleet[2025].B18>0||fleet[2026].B18>0||raw.some(r=>+r.day_date.slice(5,7)===m&&/^[BC]18$/.test(r.series_code)&&r.valid_slots>0);
-  if(!fuels.length)continue;
-  const first=job.edges[m-1],end=job.edges[m];
+  const fuels=[...(types[m]||[])],offshore=fleet[year].B18>0||fleet[2026].B18>0||raw.some(r=>/^[BC]18$/.test(r.series_code)&&r.valid_slots>0);
+
+  const first=job.edges[m-1],end=Math.min(cutoff,job.edges[m]);
+  if(first>=end)continue;
+  preview[m].expected=end-first;
+  preview[0].expected+=end-first;
   let valid=0;
   seen[m]={};
   for(const x of data.values()){
@@ -98,8 +112,17 @@ async function main(c,job){
    const s=x.s;
    for(let i=0;i<(s.load?.length||0);i++){
     const j=x.offset+i;
+    if(j>=cutoff)continue;
     if(j<first||j>=end)throw Error('alignment');
     const wind=injection(s,'B19',i),sea=offshore?injection(s,'B18',i):0,solar=injection(s,'B16',i);
+    const okLoad=Number.isFinite(s.load[i]),okSolar=Number.isFinite(solar),okWind=Number.isFinite(wind)&&Number.isFinite(sea);
+    for(const p of [preview[0],preview[m]]){
+     if(okLoad)p.load++;
+     if(okSolar)p.solar++;
+     if(okWind)p.wind++;
+     if(okLoad&&okSolar&&okWind){p.n++;p.gap+=Math.max(0,s.load[i]-solar-wind-sea)/4000}
+    }
+    if(!fuels.length)continue;
     const mw=fuels.map(k=>injection(s,k,i));
     if(![s.load[i],solar,wind,sea,...mw].every(Number.isFinite))continue;
     fuels.forEach((k,f)=>seen[m][k]=Math.max(seen[m][k]||0,mw[f]));
@@ -110,11 +133,15 @@ async function main(c,job){
   if(valid>=.99*(end-first)&&Object.values(seen[m]).some(x=>x>0))months.push(m);
   else for(let j=first;j<end;j++)rows[j]=[null,null,null,null,null];
  }
+ if(job.preview&&preview[0].load){
+  for(const p of preview)p.gap=p.n?+p.gap.toFixed(1):null;
+  await c.execute('INSERT INTO enerlyzer_zone_preview_v1(year_id,zone,payload) VALUES (?,?,?) ON DUPLICATE KEY UPDATE payload=VALUES(payload)',[year,zone,JSON.stringify({through:job.through,preview})]);
+ }
  if(!months.length)return;
- const [previous]=await c.execute('SELECT months FROM enerlyzer_sim_v1 WHERE zone=? AND year_id=2025',[zone]);
+ const [previous]=await c.execute('SELECT months FROM enerlyzer_sim_v1 WHERE zone=? AND year_id=?',[zone,year]);
  if(previous.some(r=>r.months.split(',').some(m=>!months.includes(+m)))){console.log('kept previous months',zone);return}
- const payload=zlib.gzipSync(JSON.stringify({zone,year:2025,start,annual:fleet,demonstratedMW:seen,months,rows,prices:values}));
- await c.execute('INSERT INTO enerlyzer_sim_v1(zone,year_id,months,payload) VALUES (?,2025,?,?) ON DUPLICATE KEY UPDATE months=VALUES(months),payload=VALUES(payload)',[zone,months.join(','),payload]);
+ const payload=zlib.gzipSync(JSON.stringify({zone,year,through:job.through,start,annual:fleet,demonstratedMW:seen,months,rows,prices:values}));
+ await c.execute('INSERT INTO enerlyzer_sim_v1(zone,year_id,months,payload) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE months=VALUES(months),payload=VALUES(payload)',[zone,year,months.join(','),payload]);
  console.log('published',zone,months.join(','),payload.length);
 }
 module.exports={injection};
