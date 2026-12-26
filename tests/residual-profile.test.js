@@ -21,3 +21,11 @@ test('residual profile needs no trading data and keeps null gaps and negative lo
   assert.equal((await fetch(url+'&zone=NO2')).status,404);
   assert.equal((await fetch(url+'&zone=CH&zone=CH')).status,400);
 });
+test('Polish offshore commissioning affects only the pre-reporting interval',()=>{
+ const {offshoreMW}=require('../market_db.js');
+ const t=Date.UTC(2026,6,5,22)/1000;
+ assert.equal(offshoreMW('PL',t-900,true,{},0),0);
+ assert.equal(offshoreMW('PL',t,true,{},0),null);
+ assert.equal(offshoreMW('PL',t-900,true,{B18:[3]},0),3);
+ assert.equal(offshoreMW('DK1',t-900,true,{},0),null);
+});

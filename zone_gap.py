@@ -103,15 +103,17 @@ def midnight(date):
     return int(dt.datetime.combine(date, dt.time(), tzinfo=BERLIN).timestamp())
 
 
-def totals(start, end, series):
+def totals(start, end, series, zone=None):
     days = {}
     while start < end:
         tomorrow = start+dt.timedelta(days=1)
         a,b = midnight(start),midnight(tomorrow)
         total = count = 0
+        # No Polish offshore fleet before the first July 2026 reporting period.
+        pre_offshore=zone=='PL' and start<dt.date(2026,7,6)
         for t in range(a,b,900):
-            if all(t in values for values in series.values()):
-                total += max(0,series['load'][t]-sum(v[t] for k,v in series.items() if k!='load'))
+            if all(t in values or (pre_offshore and k=='B18') for k,values in series.items()):
+                total += max(0,series['load'][t]-sum(v[t] for k,v in series.items() if k!='load' and t in v))
                 count += 1
         days[start.isoformat()[5:]] = [round(total/4000,4),count,(b-a)//900]
         start = tomorrow
@@ -157,7 +159,7 @@ def build(folder, code, year, end, key, month=0):
             return result
         series[fuel]=values
     days=cached.get('days',{}).copy()
-    for day,entry in totals(start,end,series).items():
+    for day,entry in totals(start,end,series,code).items():
         if day not in days or entry[1]>=days[day][1]:
             days[day]=entry
     result = dict(end=cached['end'] if month else str(end),fuels=list(series),days=days)
@@ -254,7 +256,7 @@ def merge_inputs(folder,code,year,end,updates):
     series={k:{first+900*i:v for i,v in enumerate(data[k]) if v is not None} for k in fuels}
     days=cached.get('days',{})
     changed=False
-    for d,entry in totals(start,end,series).items():
+    for d,entry in totals(start,end,series,code).items():
         if entry[1]>days.get(d,[0,0])[1]:
             days[d]=entry
             changed=True

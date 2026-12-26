@@ -41,6 +41,13 @@ function injection(s,k,i){
  // Only an explicit withdrawal indicates zero positive injection. Keep the raw gap.
  return /^B(0[2-8]|16|18|19)$/.test(k)&&s['C'+k.slice(1)]?.[i]>0?0:null;
 }
+// First Polish offshore series starts July 6, 2026 (first power July 10).
+// Preserve later missing telemetry and all measured values, including zeros.
+function offshoreMW(zone,utc,required,s,i){
+ const observed=injection(s,'B18',i);
+ if(observed!==null)return observed;
+ return !required||(zone==='PL'&&utc<Date.UTC(2026,6,5,22)/1000)?0:null;
+}
 async function main(c,job){
  if(job.residualInit){
   await c.query('CREATE TABLE IF NOT EXISTS enerlyzer_residual_v1(zone VARCHAR(32),year_id SMALLINT,months VARCHAR(64) NOT NULL,payload MEDIUMBLOB NOT NULL,PRIMARY KEY(zone,year_id)) ENGINE=InnoDB');
@@ -119,7 +126,7 @@ async function main(c,job){
     const j=x.offset+i;
     if(j>=cutoff)continue;
     if(j<first||j>=end)throw Error('alignment');
-    const wind=injection(s,'B19',i),sea=offshore?injection(s,'B18',i):0,solar=injection(s,'B16',i);
+    const wind=injection(s,'B19',i),sea=offshoreMW(zone,start+900*j,offshore,s,i),solar=injection(s,'B16',i);
     const okLoad=Number.isFinite(s.load[i]),okSolar=Number.isFinite(solar),okWind=Number.isFinite(wind)&&Number.isFinite(sea);
     for(const p of [preview[0],preview[m]]){
      if(okLoad)p.load++;
@@ -162,5 +169,5 @@ async function main(c,job){
  await c.execute('INSERT INTO enerlyzer_sim_v1(zone,year_id,months,payload) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE months=VALUES(months),payload=VALUES(payload)',[zone,year,months.join(','),payload]);
  console.log('published',zone,months.join(','),payload.length);
 }
-module.exports={injection};
+module.exports={injection,offshoreMW};
 if(require.main===module)(async()=>{const c=await require(path.resolve('node_modules/mysql2/promise')).createConnection(databaseOptions());try{await main(c,JSON.parse(fs.readFileSync(0,'utf8')))}finally{await c.end()}})().catch(e=>{console.error(e.code||e.name);process.exitCode=1});
