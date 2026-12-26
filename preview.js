@@ -313,7 +313,17 @@ const simulation=simReader(async (zone,year)=>{
   return rows[0]?.payload;
 });
 
-function createPreview(request = fetch, getBars = chartReader(), getSim = simulation) {
+const residualProfile=simReader(async (zone,year)=>{
+  simPool??=require('mysql2/promise').createPool({...databaseOptions(),connectionLimit:3,queueLimit:50,maxIdle:1,idleTimeout:30000});
+  if(!zone){
+    const [rows]=await simPool.query('SELECT r.zone,r.months,s.months bess FROM enerlyzer_residual_v1 r LEFT JOIN enerlyzer_sim_v1 s USING(zone,year_id) WHERE r.year_id=? ORDER BY r.zone',[year]);
+    return Buffer.from(JSON.stringify(rows.map(r=>({zone:r.zone,months:r.months.split(',').map(Number),bess:r.bess?r.bess.split(',').map(Number):[]}))));
+  }
+  const [rows]=await simPool.execute('SELECT payload FROM enerlyzer_residual_v1 WHERE zone=? AND year_id=?',[zone,year]);
+  return rows[0]?.payload;
+});
+
+function createPreview(request = fetch, getBars = chartReader(), getSim = simulation, getResidual = residualProfile) {
   const page = fs.readFileSync(path.join(__dirname, "public/index.html"), "utf8")
     .replace("<title>", "<title>[V4] ")
     .replace('<div class="sub">', '<div style="margin:14px 0"><a style="color:#00f5d4" href="/residual">Residual load &amp; BESS ↗</a></div><div class="sub">');
@@ -338,11 +348,11 @@ function createPreview(request = fetch, getBars = chartReader(), getSim = simula
 
         return res.writeHead(200, {"Content-Type":"text/html; charset=utf-8"}).end(lab);
       }
-      if(url.pathname==='/api/simulation'){
+      if(url.pathname==='/api/simulation'||url.pathname==='/api/residual-profile'){
         const zone=url.searchParams.get('zone');
         const year=url.searchParams.get('year')??'2025';
         if(!['2025','2026'].includes(year)||url.searchParams.size!==(zone===null?0:1)+Number(url.searchParams.has('year'))||zone!==null&&(!/^[A-Za-z0-9-]{2,32}$/.test(zone)||!page.includes('value="'+zone+'"')))return res.writeHead(400).end();
-        const data=await getSim(zone,+year);
+        const data=await (url.pathname==='/api/simulation'?getSim:getResidual)(zone,+year);
         if(!data)return res.writeHead(404).end();
         const headers={'Content-Type':'application/json','Cache-Control':'public, max-age=120','Vary':'Accept-Encoding'};
         if(zone&&/\bgzip\b/.test(req.headers['accept-encoding']||''))headers['Content-Encoding']='gzip';

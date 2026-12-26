@@ -42,6 +42,10 @@ function injection(s,k,i){
  return /^B(0[2-8]|16|18|19)$/.test(k)&&s['C'+k.slice(1)]?.[i]>0?0:null;
 }
 async function main(c,job){
+ if(job.residualInit){
+  await c.query('CREATE TABLE IF NOT EXISTS enerlyzer_residual_v1(zone VARCHAR(32),year_id SMALLINT,months VARCHAR(64) NOT NULL,payload MEDIUMBLOB NOT NULL,PRIMARY KEY(zone,year_id)) ENGINE=InnoDB');
+  return;
+ }
  if(job.init){
   await c.query('CREATE TABLE IF NOT EXISTS enerlyzer_zone_preview_v1(year_id SMALLINT,zone VARCHAR(32),payload TEXT NOT NULL,PRIMARY KEY(year_id,zone)) ENGINE=InnoDB');
   await c.query('CREATE TABLE IF NOT EXISTS enerlyzer_generation_v1(zone VARCHAR(32),day_date DATE,series_code VARCHAR(8),start_utc BIGINT NOT NULL,mw TEXT NOT NULL,valid_slots SMALLINT NOT NULL,PRIMARY KEY(zone,day_date,series_code)) ENGINE=InnoDB');
@@ -82,14 +86,15 @@ async function main(c,job){
  if(![2025,2026].includes(year))throw Error('year');
  const cutoff=job.cutoff??35040;
  const [raw]=await c.execute('SELECT * FROM enerlyzer_generation_v1 WHERE zone=? AND day_date BETWEEN ? AND ? ORDER BY day_date',[zone,year+'-01-01',year+'-12-31']);
- const [prices]=await c.execute("SELECT `DateTime(UTC)` dt,`Price[Currency/MWh]` price,ResolutionCode res FROM energy_prices WHERE AreaDisplayName=? AND `Sequence`='1' AND `DateTime(UTC)` >= ? AND `DateTime(UTC)` < ?",[zone,(year-1)+'-12-31 23:00:00',year+'-12-31 23:00:00']);
+ const [prices]=job.residualOnly?[[]]:await c.execute("SELECT `DateTime(UTC)` dt,`Price[Currency/MWh]` price,ResolutionCode res FROM energy_prices WHERE AreaDisplayName=? AND `Sequence`='1' AND `DateTime(UTC)` >= ? AND `DateTime(UTC)` < ?",[zone,(year-1)+'-12-31 23:00:00',year+'-12-31 23:00:00']);
  const {start,values}=priceGrid(prices,year);
- const [extra]=await c.execute('SELECT start_utc,eur_mwh FROM enerlyzer_a44_v1 WHERE zone=? AND start_utc>=? AND start_utc<?',[zone,start,start+35040*900]);
+ const [extra]=job.residualOnly?[[]]:await c.execute('SELECT start_utc,eur_mwh FROM enerlyzer_a44_v1 WHERE zone=? AND start_utc>=? AND start_utc<?',[zone,start,start+35040*900]);
  for(const r of extra){
   const offset=(Number(r.start_utc)-start)/900;
   if(!Number.isInteger(offset))throw Error('price alignment');
   JSON.parse(r.eur_mwh).forEach((v,i)=>{if(i+offset<cutoff&&Number.isFinite(v))values[i+offset]??=v});
  }
+ const residual=job.residualOnly?Array(cutoff).fill(null):null;
  const preview=Array.from({length:13},()=>({load:0,solar:0,wind:0,gap:0,n:0,expected:0}));
  const data=new Map(),types={},seen={},months=[],rows=Array.from({length:35040},()=>[null,null,null,null,null]);
  for(const r of raw){
@@ -122,6 +127,10 @@ async function main(c,job){
      if(okWind)p.wind++;
      if(okLoad&&okSolar&&okWind){p.n++;p.gap+=Math.max(0,s.load[i]-solar-wind-sea)/4000}
     }
+    if(residual){
+     if(okLoad&&okSolar&&okWind)residual[j]=[s.load[i],solar,wind+sea,s.load[i]-solar-wind-sea];
+     continue;
+    }
     if(!fuels.length)continue;
     const mw=fuels.map(k=>injection(s,k,i));
     if(![s.load[i],solar,wind,sea,...mw].every(Number.isFinite))continue;
@@ -130,8 +139,17 @@ async function main(c,job){
     if(Number.isFinite(values[j]))valid++;
    }
   }
+  if(residual)continue;
   if(valid>=.99*(end-first)&&Object.values(seen[m]).some(x=>x>0))months.push(m);
   else for(let j=first;j<end;j++)rows[j]=[null,null,null,null,null];
+ }
+ if(residual){
+  const available=preview.flatMap((p,i)=>i&&p.n?[i]:[]);
+  if(!available.length)return;
+  const payload=zlib.gzipSync(JSON.stringify({zone,year,start,through:job.through,annual:fleet,residual}));
+  await c.execute('INSERT INTO enerlyzer_residual_v1(zone,year_id,months,payload) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE months=VALUES(months),payload=VALUES(payload)',[zone,year,available.join(','),payload]);
+  console.log('residual',zone,year,preview[0].n,cutoff);
+  return;
  }
  if(job.preview&&preview[0].load){
   for(const p of preview)p.gap=p.n?+p.gap.toFixed(1):null;

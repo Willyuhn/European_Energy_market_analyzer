@@ -54,15 +54,25 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 .shiftKey span:nth-child(1){color:#adbeff;--shade:#84a9ff40}
 .shiftKey span:nth-child(2){color:#dbb4ff;--shade:#c084fc9c}
 .shiftKey span:nth-child(3){color:#73eed2;--shade:#34d399a8}
+
+.loadOnly #effects,.loadOnly #yearPanel,.loadOnly #batteryBlock,.loadOnly #peakNotes,.loadOnly .shiftKey{display:none}
+#loadNumbers[hidden]{display:none}
+#loadNumbers{margin:16px 0}
 </style></head>
 <body><nav><a href="/#dashboard"><b>enerlyzer</b></a><a href="/#dashboard">← Solar dashboard</a></nav>
 <main><header><div><div class="tag">European electricity markets</div><h1>Residual load &amp; BESS</h1></div>
 <div class="line"><label>Bidding zone <select id="marketZone"><option value="DE-LU">DE-LU</option></select></label><label>Data year <select id="year"><option>2025</option><option>2026</option></select></label>
+<label>Analysis <select id="analysis"><option value="load">Residual load</option><option value="bess">Residual load &amp; BESS</option></select></label>
 <label>Month <select id="month"><option value="all">Full year</option><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select></label></div></header>
 <p id="status" role="status">Loading ENTSO-E…</p>
 <p id="shortage" class="warn" hidden></p>
 <div id="results" hidden>
-<div id="effects" aria-live="polite">
+<section class="annualNumbers box" id="loadNumbers" hidden>
+<div>Positive residual load<strong id="positive"></strong></div>
+<div>Maximum residual load<strong id="maximum"></strong></div>
+<div>Wind and solar surplus<strong id="excess"></strong></div>
+</section>
+<div id="effects"  aria-live="polite">
 <section><h2>Backup capacity requirement</h2>
 <div class="comparison">
 <div>Before system optimization<strong id="backupBefore"></strong></div>
@@ -71,19 +81,24 @@ input{width:100%;margin:12px 0;accent-color:#00dfbd;cursor:pointer}
 <section><h2>Fossil displacement</h2><strong id="totalSaving"></strong></section>
 <section><h2>Fossil remaining</h2><strong id="remaining"></strong></section>
 </div>
-<div class="layout"><aside class="box" id="inputs"><div class="line"><h2>Battery fleet</h2><button id="reset">Reset</button></div>
+<div class="layout"><aside class="box" id="inputs"><div id="batteryBlock"><div class="line"><h2>Battery fleet</h2><button id="reset">Reset</button></div>
 <div class="controls" id="battery"></div>
 <p class="note">Some batteries lack sufficient charge. Others are committed to power purchase agreements, tolling agreements, intraday trading or balancing markets.</p>
 <p id="online" class="note"></p>
 <p id="availablePower" style="color:#51e3ce;margin:5px 0 12px"></p>
-<hr>
+<hr></div>
 <p id="renewableMode" class="note" hidden>Solar and wind follow recorded generation in this zone.</p>
 <div id="expansion"><h2>Renewable fleet</h2>
-<div class="controls" id="renewables"></div>
+<button id="monthReset" hidden>Reset</button><div class="controls" id="renewables"></div>
 <p class="note">ENTSO-E · Wind includes onshore and offshore.</p>
 </div></aside>
 <div id="peakView">
-<section class="box" id="backupPanel" hidden>
+<section class="box" id="loadAnnual" hidden>
+<div class="line"><h2>Positive residual load by month · GWh</h2><button id="loadReset">Reset</button></div>
+<div class="plot"><canvas id="loadBars" aria-label="Monthly positive residual load in gigawatt-hours"></canvas></div>
+<p class="note">Select a month to explore the curve. Totals include measured intervals only.</p>
+</section>
+<section class="box" id="backupPanel"  hidden>
 <div class="line"><h2>Backup capacity requirement by month</h2><span class="tag" id="periodLabel">2025</span></div>
 <div class="plot"><canvas id="backupChart" role="img" aria-label="Monthly peak fossil output before and after system optimization in gigawatts"></canvas></div>
 </section>
@@ -349,7 +364,7 @@ function selectFocus(){
 el('focusDay').onchange=selectFocus;
 function updateTimeline(){
   let charged=0,delivered=0;
-  for(const x of focusSlots){
+  if(!loadOnly)for(const x of focusSlots){
     if(x.missing)continue;
     const shift=(peakResult.net[x.index-peakResult.start]-peakResult.profile[x.index-peakResult.start])/4;
     charged+=Math.max(0,shift);
@@ -359,9 +374,9 @@ function updateTimeline(){
   el('dischargeKey').textContent='↓ BESS discharging · '+fmt(delivered)+' GWh';
   const lines=[
     ['Actual',x=>x.residual],
-    ['Before BESS',x=>peakResult.profile[x.index-peakResult.start]],
+    [loadOnly?'Scenario':'Before BESS',x=>peakResult.profile[x.index-peakResult.start]],
     ['After BESS',x=>peakResult.net[x.index-peakResult.start]]
-  ].map(([label,value],i)=>({
+  ].slice(0,loadOnly?(peakResult.changed?2:1):3).map(([label,value],i)=>({
     label,data:focusSlots.map(x=>x.missing?null:value(x)),
     borderColor:colors[i],backgroundColor:colors[i]+'40',pointRadius:0,
     pointHitRadius:6,borderWidth:i===2?2:1.4,order:2-i,
@@ -370,7 +385,7 @@ function updateTimeline(){
   }));
   if(timeline){
     timeline.data.labels=clockLabels;
-    lines.forEach((line,i)=>Object.assign(timeline.data.datasets[i],line));
+    timeline.data.datasets=lines;
     timeline.update('none');
     return;
   }
@@ -385,6 +400,7 @@ function updateTimeline(){
             const x=focusSlots[items[0]?.dataIndex];
             if(!x||x.missing)return '';
             const i=x.index-peakResult.start;
+            if(loadOnly)return ['Demand   '+gw(x.residual+x.solar+x.wind)+' GW','Solar   '+gw(peakResult.solar[i])+' GW','Wind   '+gw(peakResult.wind[i])+' GW'];
             const flow=peakResult.net[x.index-peakResult.start]-peakResult.profile[x.index-peakResult.start];
             const action=Math.abs(flow)<1e-8?'BESS idle':(flow>0?'↑ Charging   +':'↓ Discharging   −')+gw(Math.abs(flow))+' GW';
             return ['Demand   '+gw(x.residual+x.solar+x.wind)+' GW',
@@ -427,17 +443,90 @@ function present(r,rows,period,full){
   else drawTimeline(period,periodName);
   renderFossil(rows,r,periodName);
 }
+let loadOnly=false,loadBars,selectedMarket;
 let zone='DE-LU',partial=false,through='',monthCount=12;
 const monthNames='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
 const periods=new Map();
+function prepareLoad(input){
+  through=input.through;
+  const end=fleet(input.annual[2026]),start=dataYear===2026?end:fleet(input.annual[2025]);
+  const fixed={solar:0,wind:0,storage:0};
+  startFleet=start&&end?{...start,storage:0}:fixed;
+  endFleet=start&&end?{...end,storage:0}:fixed;
+  el('expansion').hidden=!(start&&end);
+  el('renewableMode').hidden=!!(start&&end);
+  el('loadReset').onclick=el('monthReset').onclick=()=>{setFleet();render()};
+  const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',month:'2-digit',day:'2-digit'});
+  for(let i=0;i<=12;i++)periods.set(i?String(i):'all',[]);
+  let day,month;
+  input.residual.forEach((v,i)=>{
+    const time=(input.start+900*i)*1000;
+    if(i%4===0)[day,month]=local.format(time).split('/').map(Number);
+    const x={time,day,month,index:i,missing:!v};
+    if(v)Object.assign(x,{solar:v[1]/1000,wind:v[2]/1000,residual:v[3]/1000});
+    periods.get('all').push(x);
+    periods.get(String(month)).push(x);
+  });
+  setFleet();render();
+}
+function showLoad(cfg,month,full){
+  const period=periods.get(month);
+  const monthly=[null,...monthNames.map((_,i)=>Object.fromEntries(['solar','wind'].map(k=>[k,
+    +(startFleet[k]+(endFleet[k]-startFleet[k])*(i+1)/12).toFixed(2)])))];
+  const changed=['solar','wind'].some(k=>cfg[k]!==baseline[k]);
+  for(const k of ['solar','wind'])el(k+'Total').textContent=(baseline.estimated?'Estimated ':'Installed ')+gw(baseline[k])+' GW';
+  const actual=Array(12).fill(null),scenario=Array(12).fill(null);
+  const result={start:0,profile:[],solar:[],wind:[],changed};
+  let positive=0,excess=0,maximum=-Infinity,n=0;
+  for(const x of period){
+    if(x.missing)continue;
+    const i=x.index,j=x.month-1;
+    const scale=k=>cfg[k]===baseline[k]||!monthly[x.month][k]?x[k]:x[k]*cfg[k]/monthly[x.month][k];
+    const solar=result.solar[i]=scale('solar'),wind=result.wind[i]=scale('wind');
+    const net=result.profile[i]=x.residual-(solar-x.solar)-(wind-x.wind);
+    const gap=Math.max(0,net)/4;
+    actual[j]=(actual[j]??0)+Math.max(0,x.residual)/4;
+    scenario[j]=(scenario[j]??0)+gap;
+    positive+=gap;excess+=Math.max(0,-net)/4;maximum=Math.max(maximum,net);n++;
+  }
+  el('results').hidden=!n;
+  if(!n)return status('No observations for this period.',true);
+  peakResult=result;
+  el('positive').textContent=fmt(positive)+' GWh';
+  el('maximum').textContent=gw(maximum)+' GW';
+  el('excess').textContent=fmt(excess)+' GWh';
+  const label=(full?'':monthNames[+month-1]+' ')+dataYear;
+  const until=through.endsWith('12-31')||(!full&&+month!==+through.slice(5,7))?'':' · through '+through;
+  const coverage=n===period.length?'Complete':fmt(n)+' / '+fmt(period.length)+' intervals · partial';
+  const bess=el('analysis').options[1];
+  bess.disabled=full?!selectedMarket.bess.length:!selectedMarket.bess.includes(+month);
+  status('ENTSO-E · '+zone+' · '+label+until+' · '+coverage+(bess.disabled?' · BESS unavailable':''));
+  el('timePanel').hidden=full;el('loadAnnual').hidden=!full;
+  el('monthReset').hidden=full;el('loadReset').hidden=el('expansion').hidden;
+  if(!full)return drawTimeline(period,label);
+  const datasets=[{label:'Actual',data:actual,backgroundColor:colors[0]}];
+  if(changed)datasets.push({label:'Scenario',data:scenario,backgroundColor:colors[2]});
+  if(loadBars){loadBars.data.datasets=datasets;loadBars.update('none');return}
+  loadBars=new Chart(el('loadBars'),{type:'bar',data:{labels:monthNames,datasets},options:{
+    animation:false,responsive:true,maintainAspectRatio:false,
+    onClick:(_,hits)=>{if(hits.length)openBackupMonth(hits[0].index)},
+    plugins:{legend:{labels:{color:'#c6d6e8'}},tooltip:{callbacks:{
+      label:item=>item.dataset.label+' · '+fmt(item.raw)+' GWh',
+      footer:items=>{const p=periods.get(String(items[0].dataIndex+1));return p.filter(x=>!x.missing).length+' / '+p.length+' intervals'}
+    }}},scales:{x:{ticks:{color:'#a7bacd'}},y:{beginAtZero:true,ticks:{color:'#a7bacd'},grid:{color:'#273548'}}}
+  }});
+}
+
 async function loadYear(){
   let profile;
   const query='?year='+dataYear;
   el('year').value=String(dataYear);
-  const open=(code,year)=>{location.href='/residual?zone='+encodeURIComponent(code)+'&year='+year+'&month='+el('month').value};
+  const open=(code,year)=>{location.href='/residual?zone='+encodeURIComponent(code)+'&year='+year+'&month='+el('month').value+'&view='+el('analysis').value};
+  el('analysis').onchange=()=>open(zone,dataYear);
   el('year').onchange=()=>open(zone,el('year').value);
   try{
-    const list=await fetch('/api/simulation'+query).then(r=>r.ok?r.json():null);
+    const list=await fetch('/api/residual-profile'+query).then(r=>r.ok?r.json():null);
+    if(!list?.length)throw Error();
     if(Array.isArray(list)&&list.length){
       const select=el('marketZone');
       select.innerHTML='';
@@ -446,21 +535,31 @@ async function loadYear(){
       if(link.has('zone')&&!list.some(r=>r.zone===link.get('zone'))){
         select.selectedIndex=-1;
         zone=link.get('zone');
-        return status('Simulation unavailable for this zone in '+dataYear+'. Select another zone or year.',true);
+        return status('Residual load unavailable for this zone in '+dataYear+'. Select another zone or year.',true);
       }
       const selected=list.find(r=>r.zone===link.get('zone'))||list.find(r=>r.zone==='DE-LU')||list[0];
       zone=select.value=selected.zone;
-      const available=selected.months,period=el('month');
+      selectedMarket=selected;
+      const period=el('month');
+      loadOnly=link.get('view')==='load'||!selected.bess.length||
+        (period.value!=='all'&&!selected.bess.includes(+period.value))||
+        (period.value==='all'&&!link.has('view')&&selected.bess.length<selected.months.length);
+      el('analysis').value=loadOnly?'load':'bess';
+      el('analysis').options[1].disabled=!selected.bess.length;
+      el('results').classList.toggle('loadOnly',loadOnly);
+      el('loadNumbers').hidden=!loadOnly;
+      if(loadOnly)document.querySelector('h1').textContent='Residual load';
+      const available=loadOnly?selected.months:selected.bess;
       monthCount=available.length;
       partial=monthCount!==12;
       period.options[0].textContent=partial?'Available months ('+monthCount+')':dataYear===2026?'Year to date':'Full year';
-      for(const option of period.options)option.disabled=option.value!=='all'&&!available.includes(+option.value);
+      for(const option of period.options)option.disabled=option.value!=='all'&&!selected.months.includes(+option.value)&&!selected.bess.includes(+option.value);
       if(period.value!=='all'&&!available.includes(+period.value))period.value='all';
-      profile=await fetch('/api/simulation'+query+'&zone='+encodeURIComponent(zone));
+      profile=await fetch((loadOnly?'/api/residual-profile':'/api/simulation')+query+'&zone='+encodeURIComponent(zone));
       if(!profile.ok)throw Error();
     }
   }catch{
-    if(dataYear!==2025||zone!=='DE-LU'||(link.has('zone')&&link.get('zone')!=='DE-LU'))return status('Market data unavailable. Please reload.',true);
+    if(loadOnly||dataYear!==2025||zone!=='DE-LU'||(link.has('zone')&&link.get('zone')!=='DE-LU'))return status('Market data unavailable. Please reload.',true);
     profile=null;
   }
   try{
@@ -471,6 +570,10 @@ async function loadYear(){
       setTimeout(loadYear,30000);return;
     }
     const input=await response.json();
+    if(loadOnly){
+      if(input.zone!==zone||input.year!==dataYear||!input.residual?.length)throw Error();
+      return prepareLoad(input);
+    }
     if(!response.ok||input.year!==dataYear||input.rows?.length!==35040||!Number.isFinite(input.start))throw Error();
     if(input.prices?.length!==35040||!input.prices.some(Number.isFinite)){
       status('Day-ahead prices unavailable. Please reload later.',true);return;
@@ -540,6 +643,7 @@ function render(){
   el('online').textContent=(100-cfg.offline)+'% of the installed fleet available for day-ahead trading';
   el('availablePower').textContent=fmt(cfg.power)+' GW / '+fmt(cfg.capacity)+' GWh available';
   const month=el('month').value,full=month==='all';
+  if(loadOnly)return showLoad(cfg,month,full);
   if(!peakRows)return;
   el('inputs').className=full?'box':'box monthly';
   const source=peakRows;
@@ -564,6 +668,12 @@ function render(){
 const link=new URLSearchParams(location.search);
 const dataYear=link.get('year')==='2026'?2026:2025;
 if(/^(?:[1-9]|1[0-2])$/.test(link.get('month')))el('month').value=link.get('month');
-el('month').onchange=()=>{setFleet();render()};
+el('month').onchange=()=>{
+  const m=+el('month').value;
+  if(m&&selectedMarket&&!(loadOnly?selectedMarket.months:selectedMarket.bess).includes(m)){
+    el('analysis').value=loadOnly?'bess':'load';return el('analysis').onchange();
+  }
+  setFleet();render();
+};
 loadYear();
 </script></body></html>

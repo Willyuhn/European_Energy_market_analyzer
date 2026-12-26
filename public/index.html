@@ -200,7 +200,7 @@
           <div class="chart"><div class="ct">Avg market price (€/MWh)</div><div class="canvasWrap"><canvas id="c2"></canvas></div></div>
           <div class="chart"><div class="ct">Capture price (€/MWh)</div><div class="canvasWrap"><canvas id="c3"></canvas></div></div>
           <div class="chart">
-            <div class="ct gapTitle"><span>Residual load gap (GWh) <span id="gapCoverage"></span></span><a id="gapOpen" href="/residual">BESS simulator ↗</a></div>
+            <div class="ct gapTitle"><span>Residual load gap (GWh) <span id="gapCoverage"></span></span><a id="gapOpen" href="/residual">Residual load ↗</a></div>
             <div class="canvasWrap"><canvas id="c4" role="img" aria-label="Positive demand after wind and solar in gigawatt-hours"></canvas></div>
             <details id="zonePreview" hidden><summary id="previewCaption"></summary>
             <div><table><thead><tr><th>Zone</th><th>Gap (GWh)</th><th>Coverage</th><th>Missing series</th></tr></thead><tbody id="previewRows"></tbody></table></div></details>
@@ -639,18 +639,18 @@
         const attempt=++gapRequest;
         gapCheckedAt=Date.now();
         const note=$("gapCoverage"),link=$("gapOpen");
-        const simUrl='/api/simulation?year='+year;
-        const target=(code,m)=>'/residual?year='+year+'&zone='+encodeURIComponent(code)+'&month='+m;
-        link.href="/residual?year="+year;
+        const simUrl='/api/residual-profile?year='+year;
+        const target=(code,m)=>'/residual?year='+year+'&zone='+encodeURIComponent(code)+'&month='+m+'&view=load';
+        link.href="/residual?year="+year+"&view=load";
         if(!refresh)$("zonePreview").hidden=true;
-        link.textContent="BESS simulator ↗";
+        link.textContent="Residual load ↗";
         if([2025,2026].includes(+year)&&zone!=="all"){
           fetchJson(simUrl).then(list=>{
             if(requestId!==updateId||!Array.isArray(list))return;
             const entry=list.find(r=>r.zone===zone);
             if(!entry||month!=="all"&&!entry.months.includes(+month))return;
             link.href=target(zone,month);
-            link.textContent=zone+" · BESS simulator ↗";
+            link.textContent=zone+" · Residual load ↗";
           }).catch(()=>{});
         }
         if(!refresh){
